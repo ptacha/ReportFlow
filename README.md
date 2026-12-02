@@ -10,6 +10,7 @@
 <p>Die Anwendung wird mit <strong>Python 3.13.14</strong> erstellt. Die fertige Windows-Version enthält bereits die benötigte Python-Umgebung.</p>
 <br class="reportflow-intro-clear" clear="all">
 </div>
+<p>Die aktuelle Version ist <a href="https://github.com/ptacha/ReportFlow/releases/tag/v7.5.1.1"><strong>ReportFlow 7.5.1.1 OCR</strong></a>.</p>
 <h2>Aufgaben</h2>
 <table id="tasks-overview">
 <tbody>
@@ -29,6 +30,7 @@
 <li>Extraktion von Daten aus XML-Dateien</li>
 <li>Analyse von PDF-Dateien</li>
 <li>Erkennung von Barcodes in PDF-Dateien</li>
+<li>Texterkennung und Textsuche in PDF-Dateien und Bildern</li>
 </ul>
 </td>
 <td>
@@ -42,6 +44,7 @@
 <li>Sortierung von Zeilen nach Spalten</li>
 <li>Entfernung von Duplikaten</li>
 <li>Datenaudit</li>
+<li>Gruppierung und Aggregation von Tabellen</li>
 </ul>
 </td>
 </tr>
@@ -61,6 +64,7 @@
 <ul>
 <li>Export von Tabellen nach Excel</li>
 <li>Export von Zeilen nach CSV (zeilenweise)</li>
+<li>Export von Tabellen nach CSV</li>
 </ul>
 </td>
 </tr>
@@ -71,7 +75,7 @@
 <p>Excel-Blattnamen und Dateinamen innerhalb eines ZIP-Archivs werden unverändert ausgewählt. Der Zeilenumbruch im Datenvorschaufenster verändert den Zelltext nicht. Die ausdrücklich gewählte Entfernung von Rand-Leerzeichen in Schlüsseln und die Typkonvertierung behalten ihre eigene Funktion.</p>
 <h2>Präsentation, Releases und Kontakt</h2>
 <div class="reportflow-link-cards">
-<p><a class="reportflow-link-card reportflow-presentation" href="https://docs.google.com/presentation/d/11303D-ucyDo1wfnxvIwxwx3oDudjN3XdIy2HPBCykRM/edit?usp=sharing" target="_blank" rel="noopener noreferrer" title="ReportFlow im Überblick (Version 7.3.1.3)"><img src="assets/icons/presentation.svg" alt="" width="40" height="40"><br><span>Präsentation<br><small class="reportflow-link-version">Version 7.3.1.3</small></span></a></p>
+<p><a class="reportflow-link-card reportflow-presentation" href="https://docs.google.com/presentation/d/11303D-ucyDo1wfnxvIwxwx3oDudjN3XdIy2HPBCykRM/edit?usp=sharing" target="_blank" rel="noopener noreferrer" title="ReportFlow im Überblick (Stand 7.3.1.3)"><img src="assets/icons/presentation.svg" alt="" width="40" height="40"><br><span>Präsentation<br><small class="reportflow-link-version">Stand 7.3.1.3</small></span></a></p>
 <p><a class="reportflow-link-card reportflow-downloads" href="https://github.com/ptacha/ReportFlow/releases/latest" target="_blank" rel="noopener noreferrer"><img src="assets/icons/downloads.svg" alt="" width="40" height="40"><br><span>Downloads</span></a></p>
 <p><a class="reportflow-link-card reportflow-feedback" href="https://github.com/ptacha/ReportFlow/issues" target="_blank" rel="noopener noreferrer"><img src="assets/icons/feedback.svg" alt="" width="40" height="40"><br><span>Fragen und Feedback</span></a></p>
 </div>
@@ -265,6 +269,14 @@
 <tr>
 <td><div align="justify"><strong>7.3.2.2 Reserve</strong></div></td>
 <td><div align="justify">Добавление статистики использования диска, очистки промежуточных таблиц и резервного копирования данных</div></td>
+</tr>
+<tr>
+<td><div align="justify">7.4.1.1</div></td>
+<td><div align="justify">Улучшено распознавание штрихкодов на страницах PDF</div></td>
+</tr>
+<tr>
+<td><div align="justify"><strong>7.5.1.1 OCR</strong></div></td>
+<td><div align="justify">Поиск текста и OCR в PDF и изображениях, учёт страниц и проверка пустых листов, группировка таблиц, экспорт в CSV, чтение путей к ZIP из таблиц, обновление списка листов Excel и сброс настроек при выборе типа задачи</div></td>
 </tr>
 </tbody></table>
 </div>
