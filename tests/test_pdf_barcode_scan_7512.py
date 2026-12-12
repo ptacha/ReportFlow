@@ -129,21 +129,22 @@ def run_barcode_sample(source: Path, work_directory: Path, *, csv_destination: P
     paths = AppPaths(work_directory, data, data / "scenarios", data / "logs", True)
     paths.scenarios_dir.mkdir(parents=True, exist_ok=True)
     paths.logs_dir.mkdir(parents=True, exist_ok=True)
-    file_list = work_directory / "sources.csv"
-    with file_list.open("w", encoding="utf-8-sig", newline="") as stream:
-        writer = csv.writer(stream, delimiter=";")
-        writer.writerow(["PDF-Pfad"])
-        writer.writerow([source.resolve()])
+    source = source.resolve()
     input_step = {
         "id": "source",
         "name": "Testdatei auswählen",
-        "type": "csv_load",
+        "type": "file_list",
         "output": "pdfs",
         "settings": {
-            **STEP_TEMPLATES["csv_load"],
-            "file": str(file_list),
-            "encoding": "utf-8-sig",
-            "discovered_columns": ["PDF-Pfad"],
+            **STEP_TEMPLATES["file_list"],
+            "source_directory": str(source.parent),
+            "recursive": False,
+            "include_extensions": [".pdf"],
+            "excluded_paths": [
+                {"type": "file", "path": str(sibling)}
+                for sibling in source.parent.iterdir()
+                if sibling != source and sibling.is_file() and sibling.suffix.lower() == ".pdf"
+            ],
         },
     }
     step = {
@@ -155,7 +156,6 @@ def run_barcode_sample(source: Path, work_directory: Path, *, csv_destination: P
         "settings": {
             **STEP_TEMPLATES["pdf_barcode_scan"],
             **ALL_TYPES,
-            "path_column": "PDF-Pfad",
             "scan_scope": "all",
             "pdf_include_page_sizes": False,
             **options,

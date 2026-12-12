@@ -33,8 +33,8 @@ from uuid import uuid4
 from ..pdf_analysis import attachment_names, declared_pdf_standard, detect_text_and_ocr_layers, extract_xmp_pairs, metadata_value, pdf_version
 from ..pdf_analysis_progress import PdfAnalysisProgress
 from ..system_columns import (
-    ANZAHL_BARCODES, ANZAHL_EINGEBETTETER_DATEIEN, BARCODE_NR, BARCODE_TYP, BARCODE_VORHANDEN, BARCODE_WERT,
-    DATEINAME, DATEINAME_OHNE_ENDUNG, DEKLARIERTER_PDF_STANDARD,
+    ANZAHL_BARCODES, ANZAHL_EINGEBETTETER_DATEIEN, BARCODE_NR, BARCODE_VORHANDEN,
+    DATEINAME, DEKLARIERTER_PDF_STANDARD,
     EINGEBETTETE_DATEIEN_VORHANDEN, EINGEBETTETE_DATEINAMEN, FEHLERMELDUNG,
     LESESTATUS, OCR_SCHICHT_ERKANNT, PDF_AUTOR, PDF_BETREFF, PDF_ERSTELLER,
     PDF_ERSTELLT_AM, PDF_GEAENDERT_AM, PDF_PAGE_COUNT_SCHEMA, PDF_PRODUZENT,
@@ -42,6 +42,7 @@ from ..system_columns import (
     SEITE, SEITENANZAHL, TEXTSCHICHT_VORHANDEN, VOLLSTAENDIGER_PFAD, XMP_METADATEN,
     normalize_system_boolean_columns,
 )
+from .pdf_barcode_results import barcode_result_row
 
 
 def _pdf_processes_worthwhile(paths: list[PdfSource | Path], *, minimum_files: int, minimum_bytes: int) -> bool:
@@ -58,37 +59,6 @@ def _pdf_processes_worthwhile(paths: list[PdfSource | Path], *, minimum_files: i
         if total >= minimum_bytes:
             return True
     return False
-
-
-def _barcode_row(
-    path: PdfSource,
-    *,
-    page_count: int,
-    page: int | None,
-    present: bool,
-    count: int,
-    number: int | None,
-    barcode_type: str = "",
-    barcode_value: str = "",
-    status: str,
-    message: str = "",
-    page_dimensions: dict[str, str | int] | None = None,
-) -> dict[str, Any]:
-    return {
-        DATEINAME: path.name,
-        DATEINAME_OHNE_ENDUNG: Path(path.name).stem,
-        VOLLSTAENDIGER_PFAD: path.path,
-        SEITENANZAHL: page_count,
-        SEITE: page,
-        BARCODE_VORHANDEN: present,
-        ANZAHL_BARCODES: count,
-        BARCODE_NR: number,
-        BARCODE_TYP: barcode_type,
-        BARCODE_WERT: barcode_value,
-        LESESTATUS: status,
-        FEHLERMELDUNG: message,
-        **(page_dimensions or {}),
-    }
 
 
 def _pdf_barcode_worker(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[list[dict[str, Any]], bool, bool, str]:
@@ -109,7 +79,7 @@ def _pdf_barcode_read(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[
         warning = f"{path.name}: {raw_warning}" if raw_warning else ""
         if not result.pages:
             return ([
-                _barcode_row(
+                barcode_result_row(
                     path,
                     page_count=result.page_count,
                     page=None,
@@ -146,7 +116,7 @@ def _pdf_barcode_read(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[
                 elif page_result.page_error:
                     status, message = "Fehler", page_result.page_error
                 rows.append(
-                    _barcode_row(
+                    barcode_result_row(
                         path,
                         page_count=result.page_count,
                         page=page_result.page,
@@ -162,7 +132,7 @@ def _pdf_barcode_read(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[
             has_barcodes = True
             for number, code in enumerate(codes, start=1):
                 rows.append(
-                    _barcode_row(
+                    barcode_result_row(
                         path,
                         page_count=result.page_count,
                         page=page_result.page,
@@ -180,7 +150,7 @@ def _pdf_barcode_read(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[
     except ScenarioCancelled:
         raise
     except Exception as exc:
-        row = _barcode_row(
+        row = barcode_result_row(
             path,
             page_count=0,
             page=None,

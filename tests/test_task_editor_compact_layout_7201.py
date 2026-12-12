@@ -65,13 +65,12 @@ def test_pdf_path_belongs_to_previous_file_list_input():
         assert 'self._build_path_column()' in _source("SettingsPage", method)
 
 
-def test_barcode_types_share_one_horizontal_layout():
+def test_standard_barcode_types_share_one_horizontal_layout():
     code = _source("SettingsPage", "_build_pdf_barcode_scan")
     assert 'barcode_layout = QHBoxLayout(barcode_row)' in code
     assert 'barcode_form.addRow(barcode_row)' in code
     assert 'barcode_layout.addWidget(self._check(key, label, True)' in code
     assert all(label in code for label in ('Code 39 (3 of 9)', 'Code 128', 'QR Code'))
-    assert 'barcode_form.addRow(self._check(' not in code
 
 
 def test_exact_short_copyright_entries_keep_their_release_order():
@@ -142,6 +141,9 @@ def test_real_barcode_types_share_single_row(qt_app):
             "Code 39 (3 of 9)", "Code 128", "QR Code",
         ]
         assert row.layout().count() == 4  # three checkboxes and a stretch
+        damaged = page.widgets["barcode_damaged_code128"]
+        assert not row.isAncestorOf(damaged)
+        assert damaged.text() == "Suche nach beschädigten Code-128-Barcodes (Code 39 ohne Start- und Stoppzeichen)"
     finally:
         page.close()
 
