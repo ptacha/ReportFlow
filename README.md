@@ -10,7 +10,7 @@
 <p>Die Anwendung wird mit <strong>Python 3.13.14</strong> erstellt. Die fertige Windows-Version enthält bereits die benötigte Python-Umgebung.</p>
 <br class="reportflow-intro-clear" clear="all">
 </div>
-<p>Die aktuelle Version ist <a href="https://github.com/ptacha/ReportFlow/releases/tag/v7.5.1.1"><strong>ReportFlow 7.5.1.1 OCR</strong></a>.</p>
+<p>Die aktuelle Version ist <a href="https://github.com/ptacha/ReportFlow/releases/tag/v7.5.1.2"><strong>ReportFlow 7.5.1.2</strong></a>.</p>
 <h2>Aufgaben</h2>
 <table id="tasks-overview">
 <tbody>
@@ -277,6 +277,10 @@
 <tr>
 <td><div align="justify"><strong>7.5.1.1 OCR</strong></div></td>
 <td><div align="justify">Поиск текста в PDF и изображениях, растровый OCR от 64 ГБ, 8 ядер и 16 потоков, учёт страниц и проверка пустых листов, группировка таблиц и экспорт в CSV</div></td>
+</tr>
+<tr>
+<td><div align="justify">7.5.1.2</div></td>
+<td><div align="justify">Добавление опции поиска сломанных баркодов Code-128</div></td>
 </tr>
 </tbody></table>
 </div>
