@@ -1,0 +1,17 @@
+ReportFlow
+Copyright © 2025-2026 Andrey Shpak
+Ursprüngliche Idee, Konzeption und Umsetzung: Andrey Shpak
+
+Lizenz
+GNU Affero General Public License, Version 3 (AGPLv3)
+SPDX-License-Identifier: AGPL-3.0-only
+
+Der eigene ReportFlow-Quellcode wird unter der GNU Affero General Public License Version 3 bereitgestellt
+Der vollständige unveränderte Lizenztext liegt im Quellcode als LICENSE vor und ist in ReportFlow eingebettet
+
+Die ursprünglichen Urheber- und Lizenzhinweise sind gemäß der Lizenz beizubehalten
+Weitere Mitwirkende können Copyright-Hinweise für ihre eigenen Beiträge ergänzen
+Dieses NOTICE dokumentiert die ursprüngliche Urheberschaft und die Lizenzierung von ReportFlow und fügt der AGPLv3 keine zusätzlichen Beschränkungen hinzu
+
+Drittanbieter-Komponenten unterliegen ihren jeweiligen Urheberrechten und Lizenzbedingungen
+Die Lizenztexte der tatsächlich ausgelieferten Laufzeitabhängigkeiten werden beim Windows-Build in ReportFlow eingebettet und im Fenster Copyright und Lizenzen angezeigt

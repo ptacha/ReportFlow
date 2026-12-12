@@ -1,0 +1,7 @@
+# Exact tools used only for the Windows release build.
+# pytest 8.4.2 is intentionally kept on the mature 8.x branch for the Windows
+# Python 3.13/3.14 release runner; ReportFlow does not require pytest 9 features.
+pytest==8.4.2
+pyinstaller==6.15.0
+# Keep the Excel writer deterministic during release tests/builds.
+openpyxl==3.1.5
