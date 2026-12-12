@@ -106,6 +106,7 @@ from app.ocr_text_search import (
     ocr_context_length, ocr_result_columns, validate_ocr_settings,
 )
 from app.pdf_analysis_levels import PDF_DEPTHS, pdf_barcode_result_columns, pdf_depth, pdf_result_columns
+from app.pdf_barcode_options import BARCODE_PAGE_LIMIT_DEFAULT_KB, BARCODE_PAGE_LIMIT_MAX_KB, BARCODE_TYPE_KEYS
 from app.pdf_external_tools import find_pdf_tool
 from app.pdf_page_dimensions import (
     ISO_A_SIZES_MM, PDF_PAGE_FORMAT_MAX_TOLERANCE_CM, PDF_PAGE_FORMAT_MIN_TOLERANCE_CM,
@@ -7554,6 +7555,11 @@ class SettingsPage(QWidget):
             barcode_layout.addWidget(self._check(key, label, True), 0, Qt.AlignmentFlag.AlignVCenter)
         barcode_layout.addStretch(1)
         barcode_form.addRow(barcode_row)
+        barcode_form.addRow(self._check(
+            "barcode_damaged_code128",
+            "Suche nach beschädigten Code-128-Barcodes (Code 39 ohne Start- und Stoppzeichen)",
+            full_width=True,
+        ))
 
         _, scan_form = self._form_group("Seiten")
         scope = InlineRadioChoice(
@@ -7597,6 +7603,24 @@ class SettingsPage(QWidget):
         page_start.valueChanged.connect(lambda value: page_end.setMinimum(max(1, int(value))))
         page_end.setMinimum(page_start.value())
         sync_page_range()
+
+        size_limit_row = QWidget(self)
+        size_limit_layout = QHBoxLayout(size_limit_row)
+        size_limit_layout.setContentsMargins(0, 0, 0, 0)
+        size_limit_layout.setSpacing(ROW_CONTROL_SPACING)
+        size_limit = self._check("pdf_limit_page_size", "Suche auf Seiten bis")
+        max_page_kb = configure_spin_box(QSpinBox(size_limit_row))
+        max_page_kb.setRange(1, BARCODE_PAGE_LIMIT_MAX_KB)
+        max_page_kb.setValue(int(self.original.get("pdf_max_page_kb") or BARCODE_PAGE_LIMIT_DEFAULT_KB))
+        max_page_kb.setSuffix(" KB")
+        max_page_kb.setAccessibleName("Maximale Seitengröße in KB")
+        max_page_kb.setEnabled(size_limit.isChecked())
+        size_limit.toggled.connect(max_page_kb.setEnabled)
+        self.widgets["pdf_max_page_kb"] = max_page_kb
+        size_limit_layout.addWidget(size_limit)
+        size_limit_layout.addWidget(max_page_kb)
+        size_limit_layout.addStretch(1)
+        scan_form.addRow(size_limit_row)
 
         rescan = self._check(
             "pdf_rescan_after_detection",
@@ -11077,7 +11101,7 @@ class StepDialog(QWidget):
             except ValueError as exc:
                 QMessageBox.warning(self, VALIDATION_TITLE, str(exc))
                 return False
-        if step_type == "pdf_barcode_scan" and not any(bool(settings.get(key, False)) for key in ("barcode_code39", "barcode_code128", "barcode_qr")):
+        if step_type == "pdf_barcode_scan" and not any(settings.get(key, False) for key in BARCODE_TYPE_KEYS):
             QMessageBox.warning(self, VALIDATION_TITLE, "Mindestens einen Barcode-Typ auswählen")
             return False
         if step_type == "pdf_barcode_scan" and str(settings.get("scan_scope", "first") or "first") == "range":

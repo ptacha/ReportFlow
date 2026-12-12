@@ -5,6 +5,7 @@ from typing import Any
 from .ocr_options import OCR_DEFAULT_DOCUMENT_PROFILE
 from .ocr_text_margin import OCR_TEXT_MARGIN_DEFAULT_MM
 from .ocr_text_search import OCR_CONTEXT_DEFAULT
+from .pdf_barcode_options import BARCODE_PAGE_LIMIT_DEFAULT_KB
 from .pdf_page_dimensions import PDF_PAGE_FORMAT_TOLERANCE_CM
 from .text_encoding import DEFAULT_TEXT_ENCODING
 from .system_columns import AUDITPROBLEME
@@ -171,9 +172,12 @@ STEP_TEMPLATES: dict[str, dict[str, Any]] = {
         "barcode_code39": True,
         "barcode_code128": True,
         "barcode_qr": True,
+        "barcode_damaged_code128": False,
         "scan_scope": "first",
         "page_start": 1,
         "page_end": 1,
+        "pdf_limit_page_size": False,
+        "pdf_max_page_kb": BARCODE_PAGE_LIMIT_DEFAULT_KB,
         "pdf_rescan_after_detection": False,
         "pdf_include_page_sizes": True,
         "pdf_page_format_tolerance_cm": PDF_PAGE_FORMAT_TOLERANCE_CM,

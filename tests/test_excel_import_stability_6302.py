@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_release_version_6302():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
 
 
 def test_release_test_controller_isolates_gui_files_in_fresh_processes(tmp_path, monkeypatch):

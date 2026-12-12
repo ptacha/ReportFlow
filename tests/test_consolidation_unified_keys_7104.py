@@ -164,7 +164,7 @@ def test_gui_label_and_description_without_gui_dependency():
     ui = (root / 'app/ui/dialogs.py').read_text(encoding='utf-8')
     assert 'Schlüsselspalten im Ergebnis nur einmal ausgeben (Namen aus der ersten Tabelle)' in ui
     assert '"merge_key_columns",' in ui
-    assert '7.5.1.1' in (root / 'app/branding.py').read_text(encoding='utf-8')
+    assert '7.5.1.2' in (root / 'app/branding.py').read_text(encoding='utf-8')
 
 
 def test_non_key_with_same_name_as_foreign_key_is_detected(runner):

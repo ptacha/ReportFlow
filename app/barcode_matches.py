@@ -4,6 +4,8 @@ from collections.abc import Callable, Iterable, Mapping
 from math import hypot, isfinite
 from typing import Any
 
+from .pdf_barcode_options import DAMAGED_BARCODE_LABEL
+
 
 _Point = tuple[float, float]
 _Position = tuple[_Point, _Point, _Point, _Point]
@@ -103,7 +105,7 @@ class BarcodeMatches:
             position = _page_position(barcode, project)
             known = self._locations.setdefault(key, [])
             used = used_locations.setdefault(key, set())
-            index = _matched_location(position, known, used, linear=label in {"Code 39", "Code 128"})
+            index = _matched_location(position, known, used, linear=label in {"Code 39", "Code 128", DAMAGED_BARCODE_LABEL})
             if index is None:
                 index = len(known)
                 known.append(position)

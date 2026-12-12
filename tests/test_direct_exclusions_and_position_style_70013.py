@@ -25,7 +25,7 @@ def _class_methods(path: Path, class_name: str) -> set[str]:
 
 
 def test_release_version_and_direct_exclusion_methods():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     methods = _class_methods(DIALOGS, "ExcludedPathsEditor")
     assert "_edit_values_dialog" not in methods
     assert {"_add_inline_row", "_browse_path", "_set_data_item", "_cell_value", "_path_changed"} <= methods

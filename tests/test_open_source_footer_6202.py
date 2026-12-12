@@ -5,10 +5,10 @@ from app.branding import APP_COPYRIGHT, APP_OFFLINE_NOTICE, APP_DEVELOPER, APP_R
 
 def test_open_source_footer_branding() -> None:
     from app.branding import APP_LICENSE_ID, APP_ORIGINAL_AUTHORSHIP
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     assert APP_RELEASE_DATE == "28.11.2026"
     assert APP_DEVELOPER == "Andrey Shpak"
-    assert APP_COPYRIGHT == "Copyright © 2025-2026 Andrey Shpak | ReportFlow 7.5.1.1 OCR | Open Source"
+    assert APP_COPYRIGHT == "Copyright © 2025-2026 Andrey Shpak | ReportFlow 7.5.1.2 | Open Source"
     assert APP_LICENSE_ID == "AGPL-3.0-only"
     assert APP_ORIGINAL_AUTHORSHIP == "Ursprüngliche Idee, Konzeption und Umsetzung: Andrey Shpak (shpak@outlook.com)"
 

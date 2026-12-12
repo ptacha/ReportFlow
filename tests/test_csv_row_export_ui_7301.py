@@ -13,7 +13,7 @@ from app.core.schema_state import find_schema_reference_issues
 
 
 def test_task_catalog_and_english_free_ui_title():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     assert 'csv_row_export' in CREATABLE_TASK_TYPES
     assert 'csv_row_export' in SINGLE_INPUT_TYPES
     assert TYPE_CATEGORIES['csv_row_export'] == 'Ausgabe'

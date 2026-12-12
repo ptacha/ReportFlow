@@ -5,7 +5,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_release_version_61015():
     branding = (ROOT / "app" / "branding.py").read_text(encoding="utf-8")
-    assert 'APP_VERSION = "7.5.1.1"' in branding
+    assert 'APP_VERSION = "7.5.1.2"' in branding
 
 
 def test_terminal_supports_current_scenario_snapshot_mode():

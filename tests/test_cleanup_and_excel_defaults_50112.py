@@ -10,7 +10,7 @@ EXCEL_RUNTIME = (ROOT / "app" / "tasks" / "excel_runtime.py").read_text(encoding
 
 
 def test_release_version_and_configuration_marker():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     assert APP_RELEASE_DATE == "28.11.2026"
     scenario = new_scenario("Test")
     assert scenario["reportflow_version"] == APP_VERSION

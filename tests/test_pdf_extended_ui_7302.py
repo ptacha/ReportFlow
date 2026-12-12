@@ -72,7 +72,7 @@ def test_pdf_tool_licenses_have_separate_copyright_sections_and_version_note():
     assert "Apache License 2.0" in sections["qpdf - optionale PDF-Strukturprüfung"]
     assert "GNU GPL" in sections["Poppler - optionale PDF-Inhaltsprüfung"]
     assert "Tools/poppler" in sections["Poppler - optionale PDF-Inhaltsprüfung"]
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     versions = [version for version, _description in VERSION_HISTORY_ROWS]
     assert versions.index("7.3.0.2") < versions.index("7.3.1.4")
 

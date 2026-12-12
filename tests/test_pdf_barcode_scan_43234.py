@@ -35,13 +35,15 @@ from app.texts_de import TYPE_LABELS
 
 
 class PdfBarcodeTaskTests(unittest.TestCase):
-    def test_task_is_registered_with_exactly_three_barcode_types(self) -> None:
+    def test_task_is_registered_with_four_barcode_types(self) -> None:
         self.assertIn("pdf_barcode_scan", CREATABLE_TASK_TYPES)
         self.assertEqual(TYPE_LABELS["pdf_barcode_scan"], "Erkennung von Barcodes in PDF-Dateien")
         settings = STEP_TEMPLATES["pdf_barcode_scan"]
         barcode_keys = sorted(key for key in settings if key.startswith("barcode_"))
-        self.assertEqual(barcode_keys, ["barcode_code128", "barcode_code39", "barcode_qr"])
-        self.assertTrue(all(settings[key] for key in barcode_keys))
+        self.assertEqual(barcode_keys, ["barcode_code128", "barcode_code39", "barcode_damaged_code128", "barcode_qr"])
+        self.assertTrue(all(settings[key] for key in ("barcode_code128", "barcode_code39", "barcode_qr")))
+        self.assertFalse(settings["barcode_damaged_code128"])
+        self.assertFalse(settings["pdf_limit_page_size"])
         self.assertFalse(settings["pdf_rescan_after_detection"])
         self.assertTrue(settings["pdf_include_page_sizes"])
 

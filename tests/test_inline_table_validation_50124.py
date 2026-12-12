@@ -17,7 +17,7 @@ def block(start: str, end: str) -> str:
 
 
 def test_release_50124_marker():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
 
 
 def test_calculation_dialog_is_neutral_aligned_and_operator_is_radio_choice():

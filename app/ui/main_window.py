@@ -52,6 +52,7 @@ from app.branding import (
     APP_WINDOW_TITLE,
 )
 from app.barcode_progress import barcode_eta_sample_size
+from app.pdf_barcode_options import BARCODE_PAGE_LIMIT_DEFAULT_KB, DAMAGED_BARCODE_LABEL
 from app.provenance import visible_columns
 from app.models import SCENARIO_NAME_MAX_LENGTH, new_id, step_processing_configuration, unique_scenario_name, unique_task_name
 from app.paths import AppPaths
@@ -2647,6 +2648,7 @@ class MainWindow(QMainWindow):
             if settings.get("barcode_code39", True): enabled.append("Code 39")
             if settings.get("barcode_code128", True): enabled.append("Code 128")
             if settings.get("barcode_qr", True): enabled.append("QR Code")
+            if settings.get("barcode_damaged_code128", False): enabled.append(DAMAGED_BARCODE_LABEL)
             scope = str(settings.get("scan_scope", "first") or "first")
             if scope == "all":
                 parts.append("Seiten: alle")
@@ -2657,6 +2659,9 @@ class MainWindow(QMainWindow):
             else:
                 parts.append("Seite: 1")
             parts.append("Codes: " + ", ".join(enabled))
+            if settings.get("pdf_limit_page_size", False):
+                limit = settings.get("pdf_max_page_kb", BARCODE_PAGE_LIMIT_DEFAULT_KB)
+                parts.append(f"Suche auf Seiten bis {limit} KB")
         if step_type == "csv_merge":
             encoding_labels = {
                 "utf-8-sig": "UTF-8 mit BOM", "utf-8": "UTF-8",

@@ -6,7 +6,7 @@ from app import texts_de
 
 def test_release_version_and_copyright_final_sentence_has_no_period() -> None:
     from app.branding import APP_THIRD_PARTY_NOTICE, APP_COPYRIGHT_SECTIONS
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     assert "eingebettet" in APP_THIRD_PARTY_NOTICE
     assert APP_THIRD_PARTY_NOTICE.endswith("im ausgelieferten Ordner Tools")
     assert APP_OFFLINE_NOTICE in dict(APP_COPYRIGHT_SECTIONS)["Lokale Datenverarbeitung"]

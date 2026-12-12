@@ -229,7 +229,7 @@ def test_new_feature_uses_new_source_tree_not_legacy_7313():
     import app.branding
     root=Path(__file__).resolve().parents[1]
     assert Path(app.__file__).resolve().parent.parent==root
-    assert app.branding.APP_VERSION=='7.5.1.1'
+    assert app.branding.APP_VERSION=='7.5.1.2'
 
 
 def test_types_formats_provenance_order_and_input_table_are_preserved(runner):

@@ -4,7 +4,7 @@ from app.branding import APP_VERSION
 
 
 def test_release_version_62010():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
 
 
 def test_user_facing_processing_block_wording_is_plain_german():

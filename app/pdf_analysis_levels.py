@@ -13,6 +13,7 @@ PDF_DEPTHS: tuple[tuple[int, str, str], ...] = (
 )
 
 PDF_IMAGE_PIXEL_SIZE = service_column_name("Bildgröße in Pixeln")
+PDF_PAGE_BYTE_SIZE = service_column_name("Seitengröße in Bytes")
 PDF_PAGE_CM_SIZE = service_column_name("Seitengröße in cm")
 PDF_PAGE_FORMAT = service_column_name("Seitenformat")
 PDF_IMAGE_DPI = service_column_name("Bildauflösung im PDF (DPI)")
@@ -63,8 +64,10 @@ def pdf_result_columns(settings: dict | None) -> list[str]:
 
 
 def pdf_barcode_result_columns(settings: dict | None) -> list[str]:
-    from .system_columns import PDF_BARCODE_SCHEMA
+    from .system_columns import PDF_BARCODE_SCHEMA, SEITE
     columns = list(PDF_BARCODE_SCHEMA)
+    if (settings or {}).get("pdf_limit_page_size", False):
+        columns.insert(columns.index(SEITE) + 1, PDF_PAGE_BYTE_SIZE)
     if (settings or {}).get("pdf_include_page_sizes", True):
         columns.extend((PDF_PAGE_CM_SIZE, PDF_PAGE_FORMAT, PDF_IMAGE_PIXEL_SIZE, PDF_IMAGE_DPI, PDF_IMAGE_CM_SIZE))
     return columns

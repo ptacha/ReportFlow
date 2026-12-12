@@ -41,7 +41,7 @@ class Release50115Tests(unittest.TestCase):
         return temp, root, runner
 
     def test_release_identity(self):
-        self.assertEqual(APP_VERSION, "7.5.1.1")
+        self.assertEqual(APP_VERSION, "7.5.1.2")
         self.assertEqual(APP_RELEASE_DATE, "28.11.2026")
 
     def test_file_list_returns_name_variants_and_extension_with_dot(self):

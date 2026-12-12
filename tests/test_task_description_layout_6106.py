@@ -23,7 +23,7 @@ def _method_source(class_name: str, method_name: str) -> str:
 
 
 def test_description_label_and_release_identity():
-    assert APP_VERSION == '7.5.1.1'
+    assert APP_VERSION == '7.5.1.2'
     assert TASK_DESCRIPTION_LABEL == 'Schrittbeschreibung'
     assert not TASK_DESCRIPTION_LABEL.endswith('.')
 

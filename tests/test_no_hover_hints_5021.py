@@ -6,7 +6,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_release_5021_has_no_tooltips_or_hover_help_apis():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     forbidden = (
         ".setToolTip(",
         ".setStatusTip(",

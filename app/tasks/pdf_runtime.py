@@ -10,9 +10,10 @@ from ..core.diagnostics import log_ignored_exception
 from ..core.execution import StepOutcome, ScenarioCancelled
 from ..pdf_analysis_levels import (
     PDF_ATTACHMENT_COLUMNS, PDF_EXTENDED_INTEGER_TYPES, PDF_IMAGE_CM_SIZE, PDF_IMAGE_DPI,
-    PDF_IMAGE_PIXEL_SIZE, PDF_PAGE_CM_SIZE, PDF_PAGE_FORMAT,
+    PDF_IMAGE_PIXEL_SIZE, PDF_PAGE_BYTE_SIZE, PDF_PAGE_CM_SIZE, PDF_PAGE_FORMAT,
     pdf_attachment_output, pdf_barcode_result_columns, pdf_depth, pdf_result_columns,
 )
+from ..pdf_barcode_options import BARCODE_TYPE_KEYS, barcode_page_limit_kb
 from ..pdf_embedded_inspection import analyse_attachments
 from ..pdf_external_tools import selected_pdf_tools, examine_pdf_externally
 from ..pdf_page_inventory import (
@@ -71,7 +72,7 @@ def _barcode_row(
     barcode_value: str = "",
     status: str,
     message: str = "",
-    page_dimensions: dict[str, str] | None = None,
+    page_dimensions: dict[str, str | int] | None = None,
 ) -> dict[str, Any]:
     return {
         DATEINAME: path.name,
@@ -123,19 +124,27 @@ def _pdf_barcode_read(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[
         rows: list[dict[str, Any]] = []
         has_barcodes = False
         for page_result in result.pages:
-            page_dimensions = None
+            page_dimensions: dict[str, str | int] = {}
+            if page_result.page_size_bytes is not None:
+                page_dimensions[PDF_PAGE_BYTE_SIZE] = page_result.page_size_bytes
             if include_page_sizes:
                 pixels, dpi, centimetres = page_result.source_image_values
-                page_dimensions = {
+                page_dimensions.update({
                     PDF_IMAGE_PIXEL_SIZE: pixels,
                     PDF_PAGE_CM_SIZE: page_result.page_size_cm,
                     PDF_PAGE_FORMAT: page_result.page_format,
                     PDF_IMAGE_DPI: dpi,
                     PDF_IMAGE_CM_SIZE: centimetres,
-                }
+                })
             codes = list(page_result.codes)
             count = len(codes)
             if not codes:
+                status = "Teilweise" if warning else "Kein Barcode erkannt"
+                message = warning
+                if page_result.skip_reason:
+                    status, message = "Übersprungen", page_result.skip_reason
+                elif page_result.page_error:
+                    status, message = "Fehler", page_result.page_error
                 rows.append(
                     _barcode_row(
                         path,
@@ -144,8 +153,8 @@ def _pdf_barcode_read(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[
                         present=False,
                         count=0,
                         number=None,
-                        status="Teilweise" if warning else "Kein Barcode erkannt",
-                        message=warning,
+                        status=status,
+                        message=message,
                         page_dimensions=page_dimensions,
                     )
                 )
@@ -358,14 +367,18 @@ def _typed_pdf_frame(rows: list[dict[str, Any]], columns: list[str], kinds: dict
 class PdfTaskRuntimeMixin:
     def _pdf_barcode_scan(self, step: dict[str, Any]) -> DiskTableRef:
         settings = step.get("settings", {}) or {}
-        if not any(bool(settings.get(key, False)) for key in ("barcode_code39", "barcode_code128", "barcode_qr")):
+        if not any(bool(settings.get(key, False)) for key in BARCODE_TYPE_KEYS):
             raise ValueError("Mindestens einen Barcode-Typ auswählen")
+        limit_kb = barcode_page_limit_kb(settings)
 
         paths = self._pdf_sources(step)
         if not paths:
             raise FileNotFoundError("Keine PDF-Dateien gefunden. Dateiliste und Ordner prüfen")
 
         columns = pdf_barcode_result_columns(settings)
+        integer_types = dict(_PDF_BARCODE_INTEGER_TYPES)
+        if limit_kb is not None:
+            integer_types[PDF_PAGE_BYTE_SIZE] = "integer"
         table_name = self._store().new_name(str(step.get("output") or "pdf_barcodes"))
         with pdf_output_guard(self._store(), table_name):
             created = False
@@ -373,6 +386,7 @@ class PdfTaskRuntimeMixin:
             successful_files = 0
             files_with_barcodes = 0
             total_barcodes = 0
+            size_skipped_pages = 0
             total = len(paths)
             processed_files = 0
 
@@ -422,13 +436,15 @@ class PdfTaskRuntimeMixin:
                     if has_barcodes:
                         files_with_barcodes += 1
                         total_barcodes += sum(1 for row in rows if bool(row.get(BARCODE_VORHANDEN)))
+                    if limit_kb is not None:
+                        size_skipped_pages += sum(1 for row in rows if row.get(LESESTATUS) == "Übersprungen")
                     for ready_rows in ordered_rows.accept(position, rows):
                         batch.extend(ready_rows)
                         if len(batch) >= self.chunk_size:
-                            frame = _typed_pdf_frame(batch, columns, _PDF_BARCODE_INTEGER_TYPES)
+                            frame = _typed_pdf_frame(batch, columns, integer_types)
                             self._store().append_frame(
                                 table_name, frame, create=not created,
-                                logical_types=_PDF_BARCODE_INTEGER_TYPES)
+                                logical_types=integer_types)
                             created = True
                             batch = []
                     processed_files += 1
@@ -445,11 +461,11 @@ class PdfTaskRuntimeMixin:
                     ordered_rows.assert_complete(total)
 
             if batch:
-                frame = _typed_pdf_frame(batch, columns, _PDF_BARCODE_INTEGER_TYPES)
-                self._store().append_frame(table_name, frame, create=not created, logical_types=_PDF_BARCODE_INTEGER_TYPES)
+                frame = _typed_pdf_frame(batch, columns, integer_types)
+                self._store().append_frame(table_name, frame, create=not created, logical_types=integer_types)
                 created = True
             if not created:
-                self._store().append_frame(table_name, pd.DataFrame(columns=columns), create=True, logical_types=_PDF_BARCODE_INTEGER_TYPES)
+                self._store().append_frame(table_name, pd.DataFrame(columns=columns), create=True, logical_types=integer_types)
             if successful_files == 0:
                 raise ValueError("Für keine PDF-Datei konnte der gewählte Seitenbereich auf Barcodes geprüft werden. Fehlerprotokoll prüfen")
 
@@ -458,6 +474,8 @@ class PdfTaskRuntimeMixin:
                 f"PDF-Barcodes: {processed_files} Dateien geprüft; {files_with_barcodes} mit Barcode; "
                 f"{total_barcodes} Codes erkannt"
             )
+            if size_skipped_pages:
+                self._log(f"PDF-Barcodes: {size_skipped_pages} Seite(n) wegen des Größenlimits übersprungen")
             self._check_cancelled()
             self._check_cancelled()
             return ref

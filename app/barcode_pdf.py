@@ -6,13 +6,15 @@ import math
 from pathlib import Path
 from typing import Any
 
+from .barcode_damaged import DAMAGED_BARCODE_FORMAT, read_damaged_code128
 from .barcode_deskew import deskew_barcode_crop, iter_deskewed_barcode_crops
 from .barcode_matches import BarcodeMatches
+from .pdf_barcode_options import BARCODE_PAGE_BYTES_PER_KB, BARCODE_TYPE_KEYS, DAMAGED_BARCODE_LABEL, barcode_page_limit_kb
 from .pdf_page_dimensions import pdf_page_format, pdf_page_size_cm
 from .pdf_source_images import pdf_source_image_values
 
 
-BARCODE_SETTING_KEYS = ("barcode_code39", "barcode_code128", "barcode_qr")
+BARCODE_SETTING_KEYS = BARCODE_TYPE_KEYS
 BARCODE_SCAN_SCOPES = {"first", "all", "range"}
 BARCODE_AUTOMATIC_DPI_SEQUENCE = (200, 300)
 BARCODE_RETRY_ZOOM_PERCENT = 200
@@ -33,6 +35,9 @@ class BarcodePageResult:
     page_format: str = ""
     source_image_values: tuple[str, str, str] = ("", "", "")
     page_size_cm: str = ""
+    page_size_bytes: int | None = None
+    skip_reason: str = ""
+    page_error: str = ""
 
 
 @dataclass
@@ -173,8 +178,6 @@ def _selected_formats(zxingcpp: Any, settings: dict[str, Any]) -> tuple[list[Any
         fmt = zxingcpp.BarcodeFormat.QRCode
         formats.append(fmt)
         format_labels[fmt] = "QR Code"
-    if not formats:
-        raise ValueError("Mindestens einen Barcode-Typ auswählen")
     return formats, format_labels
 
 
@@ -248,6 +251,7 @@ def _scan_page(
     warnings: list[str] | None = None,
     rescan_after_detection: bool = False,
     check_cancelled: Callable[[], None] | None = None,
+    detect_damaged: bool = False,
 ) -> list[dict[str, str]]:
     first_request, retry_request = BARCODE_AUTOMATIC_DPI_SEQUENCE
     first_dpi = _render_dpi(page, first_request, pymupdf)
@@ -257,6 +261,23 @@ def _scan_page(
         scan_plan.append((retry_request, retry_dpi))
 
     matches = BarcodeMatches(format_labels)
+    damaged = BarcodeMatches({DAMAGED_BARCODE_FORMAT: DAMAGED_BARCODE_LABEL}) if detect_damaged else None
+
+    def needs_standard_search() -> bool:
+        return bool(formats) and (rescan_after_detection or not matches.results)
+
+    def needs_damaged_search() -> bool:
+        return damaged is not None and (rescan_after_detection or not damaged.results)
+
+    def needs_search() -> bool:
+        return needs_standard_search() or needs_damaged_search()
+
+    def add_damaged(image: Any, project: Callable[[float, float], tuple[float, float]]) -> bool:
+        if damaged is None:
+            return False
+        candidates = read_damaged_code128(image, check_cancelled=check_cancelled)
+        damaged.add(candidates, project)
+        return bool(candidates)
 
     def read_barcodes(image: Any, **options: Any) -> Any:
         if check_cancelled is not None:
@@ -287,7 +308,7 @@ def _scan_page(
             pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False, **clip)
             return pix, _pixmap_image(pix, np)
         except (RuntimeError, ValueError, MemoryError) as exc:
-            if warnings is None or not matches.results:
+            if warnings is None or not (matches.results or (damaged and damaged.results)):
                 raise
             message = str(exc) or "Nicht genügend Arbeitsspeicher"
             warnings.append(f"{failure}: {message}")
@@ -295,7 +316,7 @@ def _scan_page(
 
     def corrective_crops(image: Any):
         yield from iter_deskewed_barcode_crops(image)
-        if rescan_after_detection or not matches.results:
+        if needs_search():
             if check_cancelled is not None:
                 check_cancelled()
             yield from iter_deskewed_barcode_crops(image, rescue=True)
@@ -318,18 +339,26 @@ def _scan_page(
             def page_point(x: float, y: float) -> tuple[float, float]:
                 return (x + origin_x) * points_per_pixel, (y + origin_y) * points_per_pixel
 
-            matches.add(read_barcodes(image), page_point)
-            if matches.results and not rescan_after_detection:
+            if needs_standard_search():
+                matches.add(read_barcodes(image), page_point)
+            if needs_damaged_search():
+                add_damaged(image, page_point)
+            if not needs_search():
                 break
             if step == len(scan_plan) - 1:
+                scan_standard_crops = needs_standard_search()
+                scan_damaged_crops = needs_damaged_search()
                 detail_attempts = 0
                 for crop in corrective_crops(image):
                     def cropped_page_point(x: float, y: float) -> tuple[float, float]:
                         return page_point(*crop.original_point(x, y))
 
-                    decoded = read_corrected(crop.image)
+                    decoded = read_corrected(crop.image) if scan_standard_crops else ()
                     matches.add(decoded, cropped_page_point)
-                    if decoded or detail_attempts >= _BARCODE_MAX_DETAIL_CROPS:
+                    damage_detected = scan_damaged_crops and add_damaged(crop.image, cropped_page_point)
+                    standard_needs_detail = scan_standard_crops and not decoded
+                    damaged_needs_detail = scan_damaged_crops and not damage_detected
+                    if detail_attempts >= _BARCODE_MAX_DETAIL_CROPS or not (standard_needs_detail or damaged_needs_detail):
                         continue
                     detail = _detail_pixmap(page, crop.bounds, page_point, dpi, pymupdf)
                     if detail is None:
@@ -344,14 +373,19 @@ def _scan_page(
                             source_x, source_y = corrected.original_point(x, y)
                             return (source_x + detail_pix.x) * 72 / detail_dpi, (source_y + detail_pix.y) * 72 / detail_dpi
 
-                        matches.add(read_corrected(corrected.image), detail_page_point)
+                        if standard_needs_detail:
+                            matches.add(read_corrected(corrected.image), detail_page_point)
+                        if damaged_needs_detail:
+                            add_damaged(corrected.image, detail_page_point)
                     finally:
                         del detail_pix
         finally:
             del image
             del pix
 
-    if rescan_after_detection or not matches.results:
+    if needs_search():
+        scan_standard_zoom = needs_standard_search()
+        scan_damaged_zoom = needs_damaged_search()
         zoom_dpi = first_dpi * BARCODE_RETRY_ZOOM_PERCENT // 100
         points_per_pixel = 72.0 / zoom_dpi
         for clip in _zoom_clips(page.rect, zoom_dpi, pymupdf):
@@ -364,12 +398,15 @@ def _scan_page(
                 def zoom_page_point(x: float, y: float) -> tuple[float, float]:
                     return (x + pix.x) * points_per_pixel, (y + pix.y) * points_per_pixel
 
-                matches.add(read_barcodes(image), zoom_page_point)
+                if scan_standard_zoom:
+                    matches.add(read_barcodes(image), zoom_page_point)
+                if scan_damaged_zoom:
+                    add_damaged(image, zoom_page_point)
             finally:
                 del image
                 del pix
 
-    if rescan_after_detection or not matches.results:
+    if needs_standard_search():
         raster = retry_raster(first_dpi, "Barcode-Suche mit Kontrastkorrektur abgebrochen")
         if raster is not None:
             pix, image = raster
@@ -387,8 +424,19 @@ def _scan_page(
                     matches.add(read_with_contrast(crop.image), contrast_crop_point)
                     if matches.results and not rescan_after_detection:
                         break
-    return matches.results
+    return matches.results + (damaged.results if damaged is not None else [])
 
+
+def _standalone_page_bytes(document: Any, page_index: int, pymupdf: Any) -> int:
+    """Measure the page as a standalone PDF with its resources, without rasterizing."""
+    with pymupdf.open() as single_page:
+        single_page.insert_pdf(document, from_page=page_index, to_page=page_index)
+        return len(single_page.tobytes(garbage=3))
+
+
+def _page_size_skip_reason(size_bytes: int, limit_kb: int) -> str:
+    actual_kb = f"{size_bytes / BARCODE_PAGE_BYTES_PER_KB:.3f}".rstrip("0").rstrip(".").replace(".", ",")
+    return f"Seite übersprungen. {actual_kb} KB überschreiten das Limit von {limit_kb} KB."
 
 
 def scan_pdf_barcodes(path: str | Path | bytes, settings: dict[str, Any]) -> BarcodeScanResult:
@@ -402,6 +450,10 @@ def scan_pdf_barcodes(path: str | Path | bytes, settings: dict[str, Any]) -> Bar
         ) from exc
 
     formats, format_labels = _selected_formats(zxingcpp, settings)
+    detect_damaged = bool(settings.get("barcode_damaged_code128", False))
+    if not formats and not detect_damaged:
+        raise ValueError("Mindestens einen Barcode-Typ auswählen")
+    limit_kb = barcode_page_limit_kb(settings)
     include_page_sizes = bool(settings.get("pdf_include_page_sizes", True))
     rescan_after_detection = bool(settings.get("pdf_rescan_after_detection", False))
     check_cancelled = settings.get("_cancel_check")
@@ -413,10 +465,24 @@ def scan_pdf_barcodes(path: str | Path | bytes, settings: dict[str, Any]) -> Bar
         warnings = [warning] if warning else []
         page_results: list[BarcodePageResult] = []
         for page_number in page_numbers:
+            if check_cancelled is not None:
+                check_cancelled()
+            result = BarcodePageResult(page=page_number, codes=[])
+            page_results.append(result)
+            if limit_kb is not None:
+                try:
+                    result.page_size_bytes = _standalone_page_bytes(document, page_number - 1, pymupdf)
+                except (OSError, RuntimeError, ValueError, MemoryError) as exc:
+                    message = str(exc) or "Nicht genügend Arbeitsspeicher"
+                    result.page_error = f"Seitengröße konnte nicht ermittelt werden: {message}"
+                    continue
+                if result.page_size_bytes > limit_kb * BARCODE_PAGE_BYTES_PER_KB:
+                    result.skip_reason = _page_size_skip_reason(result.page_size_bytes, limit_kb)
+                    continue
             page = document[page_number - 1]
             page_warnings: list[str] = []
             try:
-                codes = _scan_page(
+                result.codes = _scan_page(
                     page,
                     formats=formats,
                     format_labels=format_labels,
@@ -426,11 +492,11 @@ def scan_pdf_barcodes(path: str | Path | bytes, settings: dict[str, Any]) -> Bar
                     warnings=page_warnings,
                     rescan_after_detection=rescan_after_detection,
                     check_cancelled=check_cancelled,
+                    detect_damaged=detect_damaged,
                 )
             except (ValueError, MemoryError) as exc:
                 message = str(exc) or "Nicht genügend Arbeitsspeicher"
                 raise ValueError(f"Seite {page_number}: {message}") from exc
-            result = BarcodePageResult(page=page_number, codes=codes)
             if include_page_sizes:
                 rect = page.rect
                 result.page_size_cm = pdf_page_size_cm(rect.width, rect.height)
@@ -441,7 +507,6 @@ def scan_pdf_barcodes(path: str | Path | bytes, settings: dict[str, Any]) -> Bar
                     result.source_image_values = pdf_source_image_values(page)
                 except (RuntimeError, ValueError) as exc:
                     page_warnings.append(f"Bildmaße konnten nicht ermittelt werden: {exc}")
-            page_results.append(result)
             warnings.extend(f"Seite {page_number}: {message}" for message in page_warnings)
         return BarcodeScanResult(page_count=page_count, pages=page_results, warning="; ".join(warnings))
     finally:

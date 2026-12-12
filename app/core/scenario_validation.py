@@ -4,6 +4,7 @@ from typing import Any
 from ..excel_outputs import excel_passthrough_output_refs
 from ..document_outputs import document_outputs
 from ..ocr_text_search import validate_ocr_settings
+from ..pdf_barcode_options import BARCODE_TYPE_KEYS, barcode_page_limit_kb
 from .consolidation_settings import (
     key_transformations, unified_key_output_columns, validate_legacy_duplicate_rule,
 )
@@ -126,9 +127,13 @@ def validate_scenario(scenario: dict[str, Any], require_export: bool=True) -> li
                 available.add(omitted)
         if step_type in MANUAL_STRUCTURE_TYPES and (not manual_structure_ready(str(step_type), settings)):
             errors.append(f'{name}: {manual_structure_message(str(step_type))}')
-        if step_type == 'pdf_barcode_scan' and (not any((bool(settings.get(key, False)) for key in ('barcode_code39', 'barcode_code128', 'barcode_qr')))):
-            errors.append(f'{name}: Mindestens einen Barcode-Typ auswählen')
         if step_type == 'pdf_barcode_scan':
+            if not any(settings.get(key, False) for key in BARCODE_TYPE_KEYS):
+                errors.append(f'{name}: Mindestens einen Barcode-Typ auswählen')
+            try:
+                barcode_page_limit_kb(settings)
+            except ValueError as exc:
+                errors.append(f'{name}: {exc}')
             scan_scope = str(settings.get('scan_scope', 'first') or 'first').strip().lower()
             if scan_scope not in {'first', 'all', 'range'}:
                 errors.append(f'{name}: Ungültiger Seitenbereich für die Barcode-Erkennung')

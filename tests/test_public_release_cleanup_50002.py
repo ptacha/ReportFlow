@@ -7,9 +7,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_public_release_identity_and_legal_files():
     from app.branding import APP_COPYRIGHT, APP_LICENSE_ID
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     assert APP_SUPPORT_EMAIL == "shpak@outlook.com"
-    assert APP_COPYRIGHT == "Copyright © 2025-2026 Andrey Shpak | ReportFlow 7.5.1.1 OCR | Open Source"
+    assert APP_COPYRIGHT == "Copyright © 2025-2026 Andrey Shpak | ReportFlow 7.5.1.2 | Open Source"
     assert APP_LICENSE_ID == "AGPL-3.0-only"
     assert (ROOT / "LICENSE").is_file()
     assert (ROOT / "NOTICE").is_file()

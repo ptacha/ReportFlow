@@ -57,7 +57,7 @@ def _history(repo, scenario):
 
 
 def test_release_and_validation_text_have_no_legacy_exception():
-    assert APP_VERSION == '7.5.1.1'
+    assert APP_VERSION == '7.5.1.2'
     assert TASK_DESCRIPTION_MAX_LENGTH == 450
     assert list(inspect.signature(description_length_valid).parameters) == ['text']
     message = MSG_TASK_DESCRIPTION_TOO_LONG.format(limit=450)

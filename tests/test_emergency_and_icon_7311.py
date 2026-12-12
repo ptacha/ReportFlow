@@ -13,7 +13,7 @@ ASSETS = ROOT / "app" / "ui" / "assets"
 
 
 def test_new_version_icon_notice_and_exe_build_resource():
-    assert branding.APP_VERSION == "7.5.1.1"
+    assert branding.APP_VERSION == "7.5.1.2"
     assert branding.APP_ICON_NOTICE == dict(branding.APP_COPYRIGHT_SECTIONS)["Programmsymbol"]
     assert "KI-gestützter" in branding.APP_ICON_NOTICE
     source = (ROOT / "build_windows.bat").read_text("utf-8")

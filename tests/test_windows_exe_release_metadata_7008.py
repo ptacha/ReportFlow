@@ -21,9 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_release_description_is_exactly_the_existing_app_heading() -> None:
-    assert APP_VERSION == "7.5.1.1"
-    assert APP_RELEASE_STAGE == "OCR"
-    assert APP_WINDOW_TITLE == f"{APP_NAME}: {APP_TAGLINE} [Version {APP_VERSION} OCR]"
+    assert APP_VERSION == "7.5.1.2"
+    assert APP_RELEASE_STAGE == ""
+    assert APP_WINDOW_TITLE == f"{APP_NAME}: {APP_TAGLINE} [Version {APP_VERSION}]"
     properties = version_info.expected_properties()
     assert properties == {
         "CompanyName": APP_DEVELOPER,
@@ -34,7 +34,7 @@ def test_release_description_is_exactly_the_existing_app_heading() -> None:
         "OriginalFilename": f"{APP_EXECUTABLE_NAME}.exe",
         "ProductName": APP_NAME,
         "ProductVersion": APP_VERSION,
-        "Comments": "OCR",
+        "Comments": "",
     }
 
 

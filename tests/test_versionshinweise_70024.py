@@ -45,19 +45,20 @@ class TableParser(HTMLParser):
 
 def test_versionshinweise_table_preserves_original_russian_rows_and_appends_current_note():
     assert VERSION_HISTORY_TITLE == "Versionshinweise"
-    assert len(VERSION_HISTORY_ROWS) == 46
-    earlier_rows = VERSION_HISTORY_ROWS[:-2]
+    assert len(VERSION_HISTORY_ROWS) == 47
+    earlier_rows = VERSION_HISTORY_ROWS[:-3]
     assert earlier_rows[-3] == ("7.3.2.0", 'Улучшение перформанса при массовой обработки файлов (XML, ZIP, PDF, CSV)')
     assert earlier_rows[-2] == ("7.3.2.1", "Ускорение обработки файлов за счёт отключения автообновления терминала по умолчанию")
     assert earlier_rows[-1] == (
         "**7.3.2.2 Reserve**",
         "Добавление статистики использования диска, очистки промежуточных таблиц и резервного копирования данных",
     )
-    assert VERSION_HISTORY_ROWS[-2] == ("7.4.1.1", "Улучшение перформанса по распознованию баркодов на PDF страницах")
-    assert VERSION_HISTORY_ROWS[-1] == (
+    assert VERSION_HISTORY_ROWS[-3] == ("7.4.1.1", "Улучшение перформанса по распознованию баркодов на PDF страницах")
+    assert VERSION_HISTORY_ROWS[-2] == (
         "**7.5.1.1 OCR**",
-        "Поиск текста и OCR в PDF и изображениях, учёт страниц и проверка пустых листов, группировка таблиц и экспорт в CSV",
+        "Поиск текста в PDF и изображениях, растровый OCR от 64 ГБ, 8 ядер и 16 потоков, учёт страниц и проверка пустых листов, группировка таблиц и экспорт в CSV",
     )
+    assert VERSION_HISTORY_ROWS[-1] == ("7.5.1.2", "Добавление опции поиска сломанных баркодов на базе Code-128")
     html = copyright_html()
     parser = TableParser()
     parser.feed(html)
@@ -94,7 +95,7 @@ def test_original_named_milestones_are_emphasized_and_verbatim():
     assert rows["7.1.0.7-7.1.0.9"] == (
         "Введение задачи аудита данных с проверкой значений колонок по настраиваемым условиям"
     )
-    earlier_rows = VERSION_HISTORY_ROWS[:-2]
+    earlier_rows = VERSION_HISTORY_ROWS[:-3]
     assert earlier_rows[-12][0] == "7.1.0.7-7.1.0.9"
     assert earlier_rows[-11][0] == "7.2.0.1"
     assert earlier_rows[-10][0] == "**7.2.0.2 Core**"
@@ -129,7 +130,7 @@ def test_original_named_milestones_are_emphasized_and_verbatim():
     assert "<b>7.1.0.2-7.1.0.6</b>" not in html
     assert "7.1.0.2 - по актуальную версию" not in html
     assert "<b>7.2.0.1</b>" not in html
-    for numeric_version in ("0.1", "7.3.1.4", "7.3.2.0", "7.3.2.1", "7.4.1.1"):
+    for numeric_version in ("0.1", "7.3.1.4", "7.3.2.0", "7.3.2.1", "7.4.1.1", "7.5.1.2"):
         assert f"<b>{numeric_version}</b>" not in html
     assert "<b>7.3.0.1</b>" not in html
     assert "<b>7.3.0.2</b>" not in html

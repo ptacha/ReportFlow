@@ -18,7 +18,7 @@ def _block(start: str, end: str) -> str:
 
 class ExtensionFilterInlineStaticTests(unittest.TestCase):
     def test_release_identity_50117(self):
-        self.assertEqual(APP_VERSION, "7.5.1.1")
+        self.assertEqual(APP_VERSION, "7.5.1.2")
         self.assertEqual(APP_RELEASE_DATE, "28.11.2026")
 
     def test_extension_filter_uses_inline_table_editing_without_input_dialog(self):

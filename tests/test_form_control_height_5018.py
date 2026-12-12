@@ -8,7 +8,7 @@ MAIN_WINDOW = (ROOT / "app" / "ui" / "main_window.py").read_text(encoding="utf-8
 
 
 def test_release_identity_5018():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     assert APP_RELEASE_DATE == "28.11.2026"
 
 

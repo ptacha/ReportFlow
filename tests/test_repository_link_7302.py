@@ -8,7 +8,7 @@ from app.license_documents import copyright_html
 
 
 def test_source_link_is_in_copyright_html_without_automatic_navigation():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     assert APP_LICENSE_ID == "AGPL-3.0-only"
     assert APP_REPOSITORY_URL == "https://github.com/ptacha/ReportFlow"
     html = copyright_html()

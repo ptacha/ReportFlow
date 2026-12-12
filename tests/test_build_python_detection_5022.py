@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_release_version_5022():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
 
 
 def test_windows_build_accepts_only_python_313_from_launcher_path_and_custom_location():

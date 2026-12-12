@@ -5,7 +5,7 @@ from app.ui import theme
 
 
 def test_release_identity_50122():
-    assert APP_VERSION == "7.5.1.1"
+    assert APP_VERSION == "7.5.1.2"
     assert APP_RELEASE_DATE == "28.11.2026"
 
 

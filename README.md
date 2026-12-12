@@ -1,10 +1,17 @@
 # ReportFlow
 
-Version **7.5.1.1 OCR**, 28.11.2026
+Version **7.5.1.2**, 12.12.2026
 
 Kostenlose Open-Source-Anwendung für Windows 10 und 11 zur automatisierten Datenverarbeitung und Berichterstellung. Die Verarbeitung erfolgt auf dem eigenen Rechner, auch für Dateien aus dem internen Netzwerk.
 
 ## Neu in dieser Version
+
+- Optionale Suche nach beschädigten Code-128-Barcodes anhand von Code-39-Mustern ohne Start- und Stoppzeichen.
+- Optionale Suche auf PDF-Seiten bis zu einer einstellbaren Größe in KB. Die Ergebnistabelle zeigt die Seitengröße in Bytes und den Grund für übersprungene Seiten.
+
+## Vorherige Änderungen
+
+Version 7.5.1.1 OCR
 
 - Seitenübersicht und optionale Prüfung auf leere Seiten in der Analyse von PDF-Dateien.
 - Texterkennung und Textsuche in PDF-Dateien und Bildern. Die automatische Wahl der Textquelle verwendet geeigneten vorhandenen PDF-Text und erkennt bei Bedarf Text lokal mit Windows OCR. Windows OCR bevorzugt Deutsch und verwendet sonst Englisch. Treffer werden je Seite und Suchbegriff zusammengefasst oder als einzelne Zeilen ausgegeben.
@@ -14,8 +21,6 @@ Kostenlose Open-Source-Anwendung für Windows 10 und 11 zur automatisierten Date
 - Gruppierung und Aggregation von Tabellen sowie Export einer Tabelle in eine CSV-Datei.
 - Filterung und XML-Import verwenden in der Vorschau die vollständige Liste der ZIP-Einträge. Die XML-Vorschau liest bis zu 25 passende Dokumente.
 - Nach einem Zeitlimit bietet die XML-Strukturerkennung einen neuen Versuch mit bis zu fünf Minuten an.
-
-## Vorherige Änderungen
 
 Version 7.4.1.1
 

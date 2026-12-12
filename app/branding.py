@@ -2,8 +2,8 @@ from __future__ import annotations
 
 APP_NAME = "ReportFlow"
 APP_TAGLINE = "Szenarien für automatisierte Datenverarbeitung und Berichterstellung"
-APP_VERSION = "7.5.1.1"
-APP_RELEASE_STAGE = "OCR"
+APP_VERSION = "7.5.1.2"
+APP_RELEASE_STAGE = ""
 APP_RELEASE_DATE = "28.11.2026"
 APP_DEVELOPER = "Andrey Shpak"
 APP_SUPPORT_EMAIL = "shpak@outlook.com"

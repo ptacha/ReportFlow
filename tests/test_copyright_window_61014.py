@@ -16,7 +16,7 @@ LICENSE_SHA256 = "5132c7f0475b02c8107a2e0f0363e70423c62d2664ab927e76193226e5e059
 
 
 def test_short_footer_and_explicit_license_identity():
-    assert branding.APP_COPYRIGHT == "Copyright © 2025-2026 Andrey Shpak | ReportFlow 7.5.1.1 OCR | Open Source"
+    assert branding.APP_COPYRIGHT == "Copyright © 2025-2026 Andrey Shpak | ReportFlow 7.5.1.2 | Open Source"
     assert branding.APP_LICENSE_ID == "AGPL-3.0-only"
     assert branding.APP_RELEASE_DATE == "28.11.2026"
     assert "Freeware" not in branding.APP_COPYRIGHT

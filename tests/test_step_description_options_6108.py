@@ -50,7 +50,7 @@ def _limit(previous, current, limit=450, *, inserted_end=None):
 
 
 def test_current_release_and_description_labels():
-    assert APP_VERSION == '7.5.1.1'
+    assert APP_VERSION == '7.5.1.2'
     assert TASK_DESCRIPTION_LABEL == 'Schrittbeschreibung'
     assert TASK_DESCRIPTION_IMPORTANT == 'Wichtig'
     assert TASK_DESCRIPTION_MAX_LENGTH == 450

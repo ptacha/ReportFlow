@@ -7,8 +7,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_footer_identity_and_version():
-    assert APP_VERSION == "7.5.1.1"
-    assert APP_COPYRIGHT == "Copyright © 2025-2026 Andrey Shpak | ReportFlow 7.5.1.1 OCR | Open Source"
+    assert APP_VERSION == "7.5.1.2"
+    assert APP_COPYRIGHT == "Copyright © 2025-2026 Andrey Shpak | ReportFlow 7.5.1.2 | Open Source"
     assert "Freeware" not in APP_COPYRIGHT
     assert "Alle Rechte vorbehalten" not in APP_COPYRIGHT
     source = (ROOT / "app" / "ui" / "main_window.py").read_text(encoding="utf-8")
