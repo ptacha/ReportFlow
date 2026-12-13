@@ -51,9 +51,8 @@ def _window_starts(length: int) -> list[int]:
 
 
 def _edge_window(
-    dx: np.ndarray, dy: np.ndarray, *, wider_angles: bool = False,
+    dx: np.ndarray, dy: np.ndarray, strong: np.ndarray, *, wider_angles: bool = False,
 ) -> _EdgeWindow | None:
-    strong = (np.abs(dx) >= 20) | (np.abs(dy) >= 20)
     count = int(np.count_nonzero(strong))
     if count < max(16, dx.size * 0.065):
         return None
@@ -99,6 +98,8 @@ def _skew_windows(
         probe = _smooth_orientation_probe(image, probe, step)
     dx = probe[1:-1, 2:] - probe[1:-1, :-2]
     dy = probe[2:, 1:-1] - probe[:-2, 1:-1]
+    # Neighboring windows overlap, so classify gradient pixels just once.
+    strong = (np.abs(dx) >= 20) | (np.abs(dy) >= 20)
     height, width = dx.shape
     x_starts = _window_starts(width)
     y_starts = _window_starts(height)
@@ -106,7 +107,7 @@ def _skew_windows(
     for row, y in enumerate(y_starts):
         for column, x in enumerate(x_starts):
             patch = np.s_[y:y + _WINDOW_SIZE, x:x + _WINDOW_SIZE]
-            window = _edge_window(dx[patch], dy[patch], wider_angles=wider_angles)
+            window = _edge_window(dx[patch], dy[patch], strong[patch], wider_angles=wider_angles)
             if window is not None:
                 windows[row, column] = window
     return step, x_starts, y_starts, windows

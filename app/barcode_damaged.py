@@ -3,6 +3,8 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+from math import ceil
+from statistics import median
 from typing import ClassVar
 
 import numpy as np
@@ -22,11 +24,14 @@ _SYMBOLS = (
 )
 _CHARACTERS = dict(zip(_SYMBOLS, _ALPHABET, strict=True))
 _STAR = 0x094
-_BITS = 1 << np.arange(8, -1, -1)
+_BITS = tuple(1 << bit for bit in range(8, -1, -1))
+_REVERSED_SYMBOLS = {int(f"{symbol:09b}"[::-1], 2): symbol for symbol in (*_SYMBOLS, _STAR)}
 _SCAN_STEP = 3
 _MIN_SAMPLES = 3
 _DARK_THRESHOLD = 140
-_QUIET_MODULES = 4
+_QUIET_MODULES = 8
+_WIDTH_MARGIN_MODULES = 0.125
+_SHORT_STRIPE_MODULES = 12
 
 
 @dataclass(frozen=True)
@@ -63,6 +68,7 @@ class _Stripe:
     line: _LineMatch
     top: int
     bottom: int
+    last_left: int
     samples: int = 1
 
     def contains(self, other: _LineMatch) -> bool:
@@ -70,12 +76,35 @@ class _Stripe:
         span = max(self.line.right - self.line.left, other.right - other.left)
         return self.line.text == other.text and overlap >= 0.8 * span
 
-    def is_barcode(self) -> bool:
+    def is_barcode(self, image: np.ndarray) -> bool:
         height = self.bottom - self.top + _SCAN_STEP
-        return self.samples >= _MIN_SAMPLES and height >= 5 * self.line.module
+        if self.samples < _MIN_SAMPLES or height < 5 * self.line.module:
+            return False
+        return height >= _SHORT_STRIPE_MODULES * self.line.module or self._has_even_bar_heights(image)
+
+    def _has_even_bar_heights(self, image: np.ndarray) -> bool:
+        # A few scanlines through unrelated vertical rules can have valid widths.
+        # Check how far their bar centers continue beyond the shared pattern.
+        row = image[self.top, self.line.left:self.line.right] < _DARK_THRESHOLD
+        edges = np.flatnonzero(np.diff(row, prepend=False, append=False))
+        centers = self.line.left + (edges[::2] + edges[1::2] - 1) // 2
+        padding = ceil(_SHORT_STRIPE_MODULES * self.line.module)
+        drift = (self.last_left - self.line.left) / (self.bottom - self.top)
+
+        above = np.arange(self.top - 1, max(-1, self.top - padding - 1), -1)
+        below = np.arange(self.bottom + 1, min(image.shape[0], self.bottom + padding + 1))
+
+        def extra_bar_lengths(rows: np.ndarray) -> np.ndarray:
+            shifts = np.rint((rows - self.top) * drift).astype(np.intp)
+            columns = np.clip(centers + shifts[:, None], 0, image.shape[1] - 1)
+            dark = image[rows[:, None], columns] < _DARK_THRESHOLD
+            return np.logical_and.accumulate(dark, axis=0).sum(axis=0)
+
+        extensions = extra_bar_lengths(above) + extra_bar_lengths(below)
+        return bool(np.ptp(extensions) <= max(3, 3 * self.line.module))
 
 
-def _could_be_framed(patterns: np.ndarray) -> bool:
+def _could_be_framed(patterns: list[int]) -> bool:
     has_start = int(patterns[0] == _STAR)
     has_stop = int(patterns[-1] == _STAR)
     if not (has_start or has_stop):
@@ -86,22 +115,33 @@ def _could_be_framed(patterns: np.ndarray) -> bool:
 
 
 def _read_widths(widths: np.ndarray) -> tuple[str, float] | None:
-    symbols = np.lib.stride_tricks.sliding_window_view(widths, 9)[::10]
-    ordered = np.sort(symbols, axis=1)
-    narrow = float(np.median(ordered[:, :6]))
-    wide = float(np.median(ordered[:, 6:]))
+    runs = widths.tolist()
+    symbols = [runs[start:start + 9] for start in range(0, len(runs), 10)]
+    ordered = [sorted(symbol) for symbol in symbols]
+    widest_narrow = max(symbol[5] for symbol in ordered)
+    narrowest_wide = min(symbol[6] for symbol in ordered)
+    # A common threshold must leave exactly three wide runs in every symbol.
+    if widest_narrow >= narrowest_wide:
+        return None
+
+    narrow = float(median([run for symbol in ordered for run in symbol[:6]]))
+    wide = float(median([run for symbol in ordered for run in symbol[6:]]))
     if not 1.65 * narrow <= wide <= 3.8 * narrow:
         return None
 
     separator = (narrow + wide) / 2
-    wide_runs = symbols > separator
-    if np.any(wide_runs.sum(axis=1) != 3) or np.any(widths[9::10] > separator):
+    # A threshold barely clearing a run also fits clusters of ordinary text strokes.
+    margin = _WIDTH_MARGIN_MODULES * narrow
+    if not widest_narrow + margin <= separator <= narrowest_wide - margin:
         return None
-    if np.any(widths < 0.45 * narrow) or np.any(ordered[:, 6:] > 1.55 * wide):
+    if any(run > separator for run in runs[9::10]):
+        return None
+    if min(runs) < 0.45 * narrow or max(symbol[-1] for symbol in ordered) > 1.55 * wide:
         return None
 
-    forward = wide_runs @ _BITS
-    backward = wide_runs[::-1, ::-1] @ _BITS
+    forward = [sum(bit for run, bit in zip(symbol, _BITS) if run > separator) for symbol in symbols]
+    # Zero is neither a data symbol nor a framing mark.
+    backward = [_REVERSED_SYMBOLS.get(pattern, 0) for pattern in reversed(forward)]
     # A reversed star looks like P. A reading with boundary P is ambiguous
     # if the opposite reading has a guard and a compatible body. If that
     # opposite body contains another star, it cannot be a framed Code 39.
@@ -152,18 +192,19 @@ def _stripes(image: np.ndarray, check_cancelled: Callable[[], None] | None) -> I
         for stripe in active:
             if y - stripe.bottom <= 2 * _SCAN_STEP:
                 recent.append(stripe)
-            elif stripe.is_barcode():
+            elif stripe.is_barcode(image):
                 yield stripe
         active = recent
 
         for match in read_line((image[y] < _DARK_THRESHOLD).tobytes()):
             stripe = next((item for item in active if item.bottom != y and item.contains(match)), None)
             if stripe is None:
-                active.append(_Stripe(match, y, y))
+                active.append(_Stripe(match, y, y, match.left))
             else:
                 stripe.bottom = y
+                stripe.last_left = match.left
                 stripe.samples += 1
-    yield from (stripe for stripe in active if stripe.is_barcode())
+    yield from (stripe for stripe in active if stripe.is_barcode(image))
 
 
 def _position(stripe: _Stripe, transposed: bool) -> _Position:

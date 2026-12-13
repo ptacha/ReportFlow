@@ -289,3 +289,53 @@ class DamagedBarcodeScanTests(unittest.TestCase):
         )
         self.assertEqual(table[SEITE].tolist(), [4])
         self.assertEqual(table[LESESTATUS].tolist(), ["Übersprungen"])
+
+
+class DamagedBarcodeGeometryTests(unittest.TestCase):
+    def test_text_strokes_with_ambiguous_widths_are_not_a_barcode(self) -> None:
+        from app.barcode_damaged import read_damaged_code128
+
+        image = np.full((64, 160), 255, dtype=np.uint8)
+        # Widths of five neighboring letter stems and their spaces at 400 DPI.
+        edges = 48 + np.cumsum([0, 5, 6, 5, 9, 4, 7, 4, 9, 4])
+        for left, right in edges.reshape(-1, 2):
+            image[12:50, left:right] = 0
+        image[12:50, 20:24] = 0
+        image[12:50, 121:127] = 0
+
+        self.assertEqual(read_damaged_code128(image), [])
+
+    def test_plausible_widths_among_nearby_text_strokes_are_not_a_barcode(self) -> None:
+        from app.barcode_damaged import read_damaged_code128
+
+        image = np.full((64, 160), 255, dtype=np.uint8)
+        edges = 48 + np.cumsum([0, 4, 9, 5, 8, 5, 6, 5, 9, 4])
+        for left, right in edges.reshape(-1, 2):
+            image[12:50, left:right] = 0
+        self.assertEqual([code.text for code in read_damaged_code128(image)], ["/"])
+
+        image[12:50, 20:26] = 0
+        image[12:50, 125:130] = 0
+        self.assertEqual(read_damaged_code128(image), [])
+
+    def test_short_barcodes_require_bars_of_comparable_height(self) -> None:
+        from app.barcode_damaged import read_damaged_code128
+
+        uneven = [(31, 77), (36, 90), (61, 110), (18, 83), (56, 95)]
+        for value in ("Q", "+", "/", "%", "$", "0"):
+            with self.subTest(value=value):
+                barcode = zxingcpp.create_barcode(value, zxingcpp.BarcodeFormat.Code39)
+                encoded = np.asarray(zxingcpp.write_barcode_to_image(barcode))
+                row = encoded[encoded.shape[0] // 2] == 0
+                edges = np.flatnonzero(np.diff(row, prepend=False, append=False))[10:-10]
+                bars = (36 + 3 * (edges - edges[0])).reshape(-1, 2)
+                short = np.full((128, 160), 255, dtype=np.uint8)
+                for left, right in bars:
+                    short[32:56, left:right] = 0
+                self.assertEqual([code.text for code in read_damaged_code128(short)], [value])
+
+                if value == "%":
+                    rules = np.full_like(short, 255)
+                    for (left, right), (top, bottom) in zip(bars, uneven, strict=True):
+                        rules[top:bottom, left:right] = 0
+                    self.assertEqual(read_damaged_code128(rules), [])

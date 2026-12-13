@@ -58,7 +58,7 @@ def test_versionshinweise_table_preserves_original_russian_rows_and_appends_curr
         "**7.5.1.1 OCR**",
         "Поиск текста в PDF и изображениях, растровый OCR от 64 ГБ, 8 ядер и 16 потоков, учёт страниц и проверка пустых листов, группировка таблиц и экспорт в CSV",
     )
-    assert VERSION_HISTORY_ROWS[-1] == ("7.5.1.2", "Добавление опции поиска сломанных баркодов на базе Code-128")
+    assert VERSION_HISTORY_ROWS[-1] == ("7.5.1.2", "Добавление опции поиска сломанных баркодов Code-128")
     html = copyright_html()
     parser = TableParser()
     parser.feed(html)
