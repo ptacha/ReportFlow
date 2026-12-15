@@ -103,11 +103,15 @@ def _references(snapshot: dict[str, Any], settings: dict[str, Any], base: Path,
         return
     database = str(selected.get('checkpoint_database', '') or '').strip()
     table = str(selected.get('checkpoint_table', '') or '').strip()
-    reporter.emit('checkpoint_stat', database)
-    if (bool(selected.get('checkpoint_limited', False)) or not database or not table
-            or not _resolve(database, base).is_file()):
-        # This shared helper prepares complete file/ZIP references. Its display
-        # row sample does not limit the resulting source checkpoint.
+    upstream = snapshot.get('upstream') or {}
+    refresh = isinstance(upstream, dict) and bool(upstream.get('scenario') and upstream.get('reference'))
+    if not refresh:
+        reporter.emit('checkpoint_stat', database)
+        refresh = (bool(selected.get('checkpoint_limited', False)) or not database or not table
+                   or not _resolve(database, base).is_file())
+    if refresh:
+        # A previous run's file list is historical even at the same scenario
+        # revision. Refresh live dependencies before sampling current XML files.
         from app.core.csv_structure_discovery import _prepare_upstream
         checkpoint = _prepare_upstream(snapshot, reporter)
         selected.update(checkpoint)

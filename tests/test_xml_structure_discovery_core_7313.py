@@ -16,7 +16,7 @@ import pytest
 from app.checkpoint_sources import checkpoint_file_references
 from app.core.xml_structure_discovery import XML_STRUCTURE_MAX_FILES, discover_xml_structure
 from app.disk_table import RunTableStore
-from app.system_columns import ARCHIVPFAD, PFAD_IM_ARCHIV, VOLLSTAENDIGER_PFAD
+from app.system_columns import ARCHIVPFAD, DATEIENDUNG, PFAD_IM_ARCHIV, VOLLSTAENDIGER_PFAD
 from app.task_catalog import STEP_TEMPLATES
 from app.xml_sources import read_xml_source, xml_source
 from app.xml_structure import XmlStructure, flatten_xml
@@ -398,6 +398,49 @@ def test_missing_zip_checkpoint_generates_all_members_and_keeps_duplicate_identi
     assert len(references) == 147
     assert references[-1]['archive_path'] == str(incoming / '28.zip')
     assert all(path.read_bytes() == content for path, content in originals.items())
+
+
+def test_xml_structure_refreshes_complete_listing_when_zip_files_change(tmp_path):
+    incoming = tmp_path / 'incoming'
+    incoming.mkdir()
+    old = incoming / 'removed.zip'
+    with zipfile.ZipFile(old, 'w') as archive:
+        archive.writestr('records.xml', '<Root><Id>old archive</Id></Root>')
+
+    steps = [
+        {'id': 'zip', 'name': 'ZIP', 'type': 'zip_content', 'output': 'members', 'inputs': {},
+         'settings': {**copy.deepcopy(STEP_TEMPLATES['zip_content']), 'source_directory': str(incoming)}},
+        {'id': 'filter', 'name': 'Filter', 'type': 'filter_rows', 'output': 'filtered', 'inputs': {'source': 'members'},
+         'settings': {**copy.deepcopy(STEP_TEMPLATES['filter_rows']), 'conditions': [
+             {'column': DATEIENDUNG, 'operator': 'equals', 'value': '.xml'},
+         ]}},
+    ]
+    data = tmp_path / 'data'
+    request = snapshot(tmp_path)
+    request['selected_output'] = {'value': 'filtered'}
+    request['upstream'] = {
+        'scenario': {'id': 'xml_live_zip', 'name': 'XML ZIP', 'scenario_revision': 1, 'steps': steps},
+        'reference': 'filtered',
+        'paths': {'app_dir': str(tmp_path), 'data_dir': str(data), 'scenarios_dir': str(data / 'scenarios'),
+                  'logs_dir': str(data / 'logs'), 'portable_mode': True},
+    }
+    original = discover_xml_structure(request)
+    assert original['preview']['rows'] == [['old archive']]
+    saved_checkpoint = original['selected_output_checkpoint']
+    assert saved_checkpoint['checkpoint_limited'] is False
+    request['selected_output'].update(saved_checkpoint)
+
+    old.rename(tmp_path / old.name)
+    current = incoming / 'current.zip'
+    with zipfile.ZipFile(current, 'w') as archive:
+        archive.writestr('records.xml', '<Root><Id>current archive</Id></Root>')
+        archive.writestr('ignored.txt', 'not XML')
+
+    result = discover_xml_structure(request)
+    assert result['status'] == 'ok', result
+    assert result['preview']['rows'] == [['current archive']]
+    assert result['rejected_files'] == 0
+    assert result['selected_output_checkpoint']['checkpoint_database'] != saved_checkpoint['checkpoint_database']
 
 
 @pytest.mark.parametrize('extension', ['csv', 'xml'])
