@@ -1,12 +1,15 @@
 """Safe XML inputs: disk files and individual ZIP members, without extraction."""
 from __future__ import annotations
 
+from collections import Counter
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, BinaryIO, Callable, Iterator
+from xml.parsers import expat
 from xml.etree import ElementTree as ET
-import zipfile
 
+from .xml_structure import XmlKey
 from .zip_pdf_source import pdf_source, virtual_zip_path
 from .zip_member_identity import select_zip_member
 from .zip_archive_session import open_zip_archive
@@ -71,8 +74,10 @@ def _read_tree(handle: Any, source: XmlSource, size: int,
     return parser.root
 
 
-def read_xml_source(source: XmlSource, *,
-                    report_progress: Callable[[dict[str, Any]], None] | None = None) -> ET.Element:
+@contextmanager
+def _open_xml_source(
+    source: XmlSource, report_progress: Callable[[dict[str, Any]], None] | None = None,
+) -> Iterator[tuple[BinaryIO, int]]:
     def report(phase: str) -> None:
         if report_progress is not None:
             report_progress({'phase': phase, 'path': source.label})
@@ -85,7 +90,8 @@ def read_xml_source(source: XmlSource, *,
             raise ValueError(f"XML-Datei ist größer als {MAX_XML_BYTES // (1024 * 1024)} MiB: {source.label}")
         report('xml_open')
         with file.open('rb') as handle:
-            return _read_tree(handle, source, size, report_progress)
+            yield handle, size
+        return
     report('archive_open')
     with open_zip_archive(source.archive) as archive:
         report('member_select')
@@ -98,7 +104,70 @@ def read_xml_source(source: XmlSource, *,
             raise ValueError(f"Verdächtige ZIP-Kompression: {source.label}")
         report('member_open')
         with archive.open(info, 'r') as handle:
-            return _read_tree(handle, source, info.file_size, report_progress)
+            yield handle, info.file_size
+
+
+def read_xml_source(source: XmlSource, *,
+                    report_progress: Callable[[dict[str, Any]], None] | None = None) -> ET.Element:
+    with _open_xml_source(source, report_progress) as (handle, size):
+        return _read_tree(handle, source, size, report_progress)
+
+
+def xml_element_position(
+    source: XmlSource, key: XmlKey, *, check_cancelled: Callable[[], None],
+) -> tuple[int, int] | None:
+    """Find the opening tag of an exact qualified occurrence on diagnostic replay."""
+    if key[-1][0].startswith(('@', '#')):
+        return None
+
+    class Located(Exception):
+        pass
+
+    class HasDoctype(Exception):
+        pass
+
+    separator = '\x1f'
+    parser = expat.ParserCreate(namespace_separator=separator)
+    path: list[tuple[str, int]] = []
+    siblings: list[Counter[str]] = [Counter()]
+    position = None
+
+    def start(name: str, _attributes: dict[str, str]) -> None:
+        nonlocal position
+        namespace, _, local = name.rpartition(separator)
+        tag = f'{{{namespace}}}{local}' if namespace else local
+        index = siblings[-1][tag]
+        siblings[-1][tag] += 1
+        path.append((tag, index))
+        if len(path) == len(key) and tuple(path) == key:
+            position = (parser.CurrentLineNumber, parser.CurrentColumnNumber + 1)
+            raise Located
+        siblings.append(Counter())
+
+    def end(_name: str) -> None:
+        path.pop()
+        siblings.pop()
+
+    def doctype(*_args) -> None:
+        # A diagnostic replay never processes DTDs or entity declarations.
+        raise HasDoctype
+
+    parser.StartElementHandler = start
+    parser.EndElementHandler = end
+    parser.StartDoctypeDeclHandler = doctype
+    try:
+        with _open_xml_source(source) as (handle, _size):
+            while True:
+                check_cancelled()
+                block = handle.read(64 * 1024)
+                if not block:
+                    parser.Parse(b'', True)
+                    return None
+                parser.Parse(block, False)
+    except Located:
+        return position
+    except (HasDoctype, expat.ExpatError, LookupError):
+        return None
 
 
 def as_xml_source(reference: dict[str, str]) -> XmlSource:

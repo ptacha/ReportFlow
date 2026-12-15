@@ -179,7 +179,19 @@ def _read_line(line: bytes) -> tuple[_LineMatch, ...]:
                 if min(quiet_left, quiet_right) >= _QUIET_MODULES * module:
                     matches.append(_LineMatch(value, left, right, module))
         first = stop
-    return tuple(matches)
+    if matches or not separators.size or transitions.size % 10:
+        return tuple(matches)
+
+    # A thin bar next to a wide data space can split one isolated barcode.
+    left, right = int(starts[0]), int(ends[-1])
+    quiet = min(left, dark.size - right)
+    if quiet < _QUIET_MODULES:
+        return ()
+    decoded = _read_widths(np.diff(transitions))
+    if decoded is None:
+        return ()
+    value, module = decoded
+    return (_LineMatch(value, left, right, module),) if quiet >= _QUIET_MODULES * module else ()
 
 
 def _stripes(image: np.ndarray, check_cancelled: Callable[[], None] | None) -> Iterator[_Stripe]:

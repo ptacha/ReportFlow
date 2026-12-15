@@ -2,16 +2,19 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
 from xml.etree import ElementTree as ET
+from zipfile import ZipFile
 
 import pytest
 
 from app.paths import AppPaths
-from app.runner import ScenarioRunner
+from app.runner import DEFAULT_PREVIEW_FILES, ScenarioRunner
 from app.schema import recalculate_scenario_schemas
 from app.storage import ScenarioRepository
 from app.task_catalog import STEP_TEMPLATES
 from app.xml_structure import XmlStructure, flatten_xml
+from tests.test_record_balance_7102 import excel
 
 
 def structure_for(*documents):
@@ -66,8 +69,105 @@ def test_changed_existing_xml_column_stops_before_excel(tmp_path, change, select
         assert 'XML-Struktur hat sich geändert' in run['error']['message']
         assert ('Extra' if '<Extra>' in change else
                 'Value' if selected[-1] == 'Value' else 'Quelldatei') in run['error']['message']
+        assert f"{source / 'changed.xml'} (Zeile 1, Spalte " in run['error']['message']
         assert [record['status'] for record in run['steps']] == ['error', 'skipped']
         assert not target.exists()
+    finally:
+        runner.close()
+
+
+def test_full_zip_run_locates_repeat_beyond_preview_and_before_last_file(tmp_path):
+    archive = tmp_path / 'incoming.zip'
+    sample = ('<ItemMetadata xmlns:a="urn:a" xmlns:b="urn:b">\n'
+              '  <ColumnMetadata><Values>\n'
+              '    <a:string>Wilhelmsburg</a:string>\n'
+              '    <b:string>Other namespace</b:string>\n'
+              '  </Values></ColumnMetadata>\n'
+              '  <ColumnMetadata><Values><a:string>Other value</a:string></Values></ColumnMetadata>\n'
+              '</ItemMetadata>')
+    with ZipFile(archive, 'w') as bundle:
+        for index in range(DEFAULT_PREVIEW_FILES):
+            bundle.writestr(f'Importdaten/{index:03d}.xml', sample.replace('Wilhelmsburg', 'Wilhelmsburg/30'))
+        bundle.writestr('Importdaten/repeat.xml', sample.replace(
+            '  </Values>', '    <a:string>Extra value</a:string>\n  </Values>').encode('utf-16'))
+        bundle.writestr('Importdaten/z-after.xml', sample)
+
+    zip_settings = deepcopy(STEP_TEMPLATES['zip_content'])
+    zip_settings.update(source_directory=str(tmp_path), recursive=False)
+    listing = {'id': 'zip', 'name': 'ZIP', 'type': 'zip_content', 'output': 'zip_refs',
+               'inputs': {}, 'settings': zip_settings}
+    step = configured_step(tmp_path, sample, structure_mode='strict', xml_structure_partial=True)
+    step['inputs']['source'] = 'zip_refs'
+    target = tmp_path / 'result.xlsx'
+    value_column = 'ItemMetadata.ColumnMetadata[0].Values.string'
+    export = excel('export', target, {'source': 'xml_data'}, [('source', 'XML', [value_column])])
+
+    preview_runner = runner_for(tmp_path, [listing, step, export])
+    try:
+        preview = preview_runner.preview('xml')
+        assert preview['status'] == 'success', preview.get('error')
+        assert preview['rows'] == DEFAULT_PREVIEW_FILES
+        assert preview['preview_frame'][value_column].iat[0] == 'Wilhelmsburg/30'
+    finally:
+        preview_runner.close()
+
+    runner = runner_for(tmp_path, [listing, step, export])
+    try:
+        run = runner.run()
+        assert run['status'] == 'error'
+        message = run['error']['message']
+        assert 'ColumnMetadata[0].Values.string' in message
+        assert 'ColumnMetadata[1].Values.string' in message
+        assert f'{archive}::Importdaten/repeat.xml (Zeile 5, Spalte 5)' in message
+        assert 'z-after.xml' not in message
+        assert [record['status'] for record in run['steps']] == ['success', 'error', 'skipped']
+        assert not target.exists()
+        log_context, _traceback = runner.error_log_path.read_text(encoding='utf-8').split('\n\n', 1)
+        error_details = json.loads(log_context)
+        assert error_details['last_source'].endswith('Importdaten/z-after.xml')
+        assert message == f"Aufgabe 2 \"XML\": {error_details['message']}"
+        log = runner.execution_log_path.read_text(encoding='utf-8')
+        assert f'XML-Strukturprüfung: {DEFAULT_PREVIEW_FILES + 2} Dateien ausgewertet, 0 ausgeschlossen' in log
+        assert f'{value_column} → {value_column}[0]' in log
+        assert '/ItemMetadata[0]/ColumnMetadata[0]/Values[0]/{urn:a}string[1]' in log
+        assert f'{archive}::Importdaten/repeat.xml (Zeile 5, Spalte 5)' in log
+    finally:
+        runner.close()
+
+
+def test_report_distinguishes_xml_syntax_from_schema_and_preserves_slash(tmp_path):
+    archive = tmp_path / 'incoming.zip'
+    sample = '<Root>\n  <string>Wilhelmsburg</string>\n</Root>'
+    with ZipFile(archive, 'w') as bundle:
+        bundle.writestr('Importdaten/valid.xml', sample.replace('Wilhelmsburg', 'Wilhelmsburg/30 &amp; Nord'))
+        bundle.writestr('Importdaten/invalid.xml', sample.replace('Wilhelmsburg', 'Wilhelmsburg/30 & Nord'))
+    zip_settings = deepcopy(STEP_TEMPLATES['zip_content'])
+    zip_settings.update(source_directory=str(tmp_path), recursive=False)
+    listing = {'id': 'zip', 'name': 'ZIP', 'type': 'zip_content', 'output': 'zip_refs',
+               'inputs': {}, 'settings': zip_settings}
+    step = configured_step(tmp_path, sample, structure_mode='strict')
+    step['inputs']['source'] = 'zip_refs'
+    runner = runner_for(tmp_path, [listing, step])
+    try:
+        preview = runner.preview('xml')
+        assert preview['status'] == 'warning', preview.get('error')
+        assert preview['preview_frame']['string'].tolist() == ['Wilhelmsburg/30 & Nord']
+        assert any(f'{archive}::Importdaten/invalid.xml: XML-Syntaxfehler in Zeile 2, Spalte 28' in warning
+                   for warning in preview['warnings']), preview['warnings']
+    finally:
+        runner.close()
+
+
+def test_saved_schema_mismatch_does_not_invent_an_xml_line(tmp_path):
+    sample = '<Root><Id>001</Id><Value>10</Value></Root>'
+    step = configured_step(tmp_path, sample, discovered_xml_paths=['Id'])
+    (tmp_path / 'same.xml').write_text(sample, encoding='utf-8')
+    runner = runner_for(tmp_path, [])
+    try:
+        with pytest.raises(ValueError, match='keine eindeutige Stelle') as failure:
+            runner._xml_read(step)
+        assert 'same.xml' not in str(failure.value)
+        assert 'Zeile ' not in str(failure.value)
     finally:
         runner.close()
 

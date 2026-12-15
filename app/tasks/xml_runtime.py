@@ -1,7 +1,12 @@
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Any
+from xml.etree.ElementTree import ParseError
+from xml.parsers.expat import ErrorString
+from zipfile import BadZipFile
+from zlib import error as ZlibError
 
 import pandas as pd
 
@@ -11,12 +16,12 @@ from ..system_columns import (ARCHIVPFAD, PFAD_IM_ARCHIV, VOLLSTAENDIGER_PFAD,
                              QUELLDATEI, QUELLPFAD, find_column)
 from ..provenance import PROVENANCE_ARCHIVE_PATH, PROVENANCE_ARCHIVE_MEMBER
 from ..xml_outputs import XML_REJECTED_SCHEMA, xml_rejected_output, xml_metadata_columns
-from ..xml_sources import XmlSource, xml_source, read_xml_source
-from ..xml_structure import XmlStructure, flatten_xml, flattened_row
+from ..xml_sources import XmlSource, xml_source, read_xml_source, xml_element_position
+from ..xml_structure import XmlKey, XmlStructure, flatten_xml, flattened_row
 from ..core.execution import ScenarioCancelled, StepOutcome
 from ..zip_member_identity import zip_member_reference_from_virtual
 from ..zip_archive_session import scoped_zip_session
-from .xml_staging import staged_xml_rows
+from .xml_staging import XmlStage, staged_xml_rows
 
 
 class XmlTaskRuntimeMixin:
@@ -135,6 +140,9 @@ class XmlTaskRuntimeMixin:
                             structure.add(root, values, repeated)
                     except ScenarioCancelled:
                         raise
+                    except ParseError as exc:
+                        line, column = exc.position
+                        reject(source, f'XML-Syntaxfehler in Zeile {line}, Spalte {column + 1}: {ErrorString(exc.code)}')
                     except Exception as exc:
                         reject(source, str(exc))
                     else:
@@ -158,7 +166,7 @@ class XmlTaskRuntimeMixin:
                                     if str(name).strip()]
                 aliases = xml_metadata_columns(column_names, settings)
                 if stage.accepted:
-                    self._xml_validate_saved_columns(settings, baseline, layout, aliases, mode, prefix)
+                    self._xml_validate_saved_columns(settings, baseline, structure, layout, aliases, mode, prefix, stage)
                 info = list(aliases.values())
                 internal = [PROVENANCE_SOURCE_FILE, PROVENANCE_SOURCE_PATH,
                             PROVENANCE_ARCHIVE_PATH, PROVENANCE_ARCHIVE_MEMBER]
@@ -236,10 +244,9 @@ class XmlTaskRuntimeMixin:
                 for table in outputs:
                     store.drop(table)
 
-    @staticmethod
     def _xml_validate_saved_columns(
-        settings: dict[str, Any], baseline: XmlStructure | None,
-        layout: tuple[list[str], dict], aliases: dict[str, str], mode: str, prefix: str,
+        self, settings: dict[str, Any], baseline: XmlStructure | None, structure: XmlStructure,
+        layout: tuple[list[str], dict[XmlKey, str]], aliases: dict[str, str], mode: str, prefix: str, stage: XmlStage,
     ) -> None:
         """Stop in the XML task before an existing column can change meaning.
 
@@ -253,29 +260,120 @@ class XmlTaskRuntimeMixin:
             return
         columns, mapping = layout
         changed: set[str] = set()
+        renamed: dict[XmlKey, str] = {}
+        saved_mismatch: set[str] = set()
         if baseline is not None:
             saved_columns, saved_mapping = baseline.layout(mode=mode, prefix=prefix)
-            changed.update(name for key, name in saved_mapping.items() if mapping.get(key) != name)
+            renamed = {key: name for key, name in saved_mapping.items() if mapping.get(key) != name}
+            changed.update(renamed.values())
             # A saved label list and its qualified snapshot must agree. This
             # also catches incomplete/manual edits of scenario settings.
-            changed.update(set(expected).symmetric_difference(saved_columns))
+            saved_mismatch = set(expected).symmetric_difference(saved_columns)
+            changed.update(saved_mismatch)
             expected = saved_columns
-        else:
-            changed.update(set(expected).difference(columns))
-        if settings.get('xml_structure_partial') is True:
+        missing_columns = set(expected).difference(columns)
+        additions: set[str] = set()
+        if baseline is None or settings.get('xml_structure_partial') is True:
             # A partial discovery can grow while preserving every saved field.
-            changed.update(set(expected).difference(columns))
-        else:
+            changed.update(missing_columns)
+        if settings.get('xml_structure_partial') is not True:
             # New columns require a refresh after a complete discovery.
-            changed.update(set(columns).difference(expected))
+            additions = set(columns).difference(expected)
+            changed.update(additions)
         saved_aliases = xml_metadata_columns(expected, settings)
-        changed.update(name for role, name in saved_aliases.items() if aliases.get(role) != name)
+        moved_aliases = {name for role, name in saved_aliases.items() if aliases.get(role) != name}
+        changed.update(moved_aliases)
         if changed:
+            self._log(f'XML-Strukturprüfung: {stage.accepted} Dateien ausgewertet, {stage.rejected} ausgeschlossen')
+            renamed_columns = sorted({(name, mapping[key]) for key, name in renamed.items() if key in mapping})
+            if renamed_columns:
+                self._log('XML-Spalten umbenannt: ' + ', '.join(f'{old} → {new}' for old, new in renamed_columns))
+            if missing_columns:
+                self._log('Gespeicherte XML-Spalten fehlen im Ergebnis: ' + ', '.join(sorted(missing_columns)))
+            if additions:
+                self._log('Zusätzliche XML-Spalten im Ergebnis: ' + ', '.join(sorted(additions)))
+            if moved_aliases:
+                self._log('Service-Spalten mit geändertem Namen: ' + ', '.join(sorted(moved_aliases)))
+            if saved_mismatch:
+                self._log('Abweichung in den gespeicherten XML-Einstellungen: ' + ', '.join(sorted(saved_mismatch)))
             labels = ', '.join(sorted(changed)[:6])
             if len(changed) > 6:
                 labels += f' (+{len(changed) - 6})'
+            affected_repeats: set[tuple[str, ...]] = set()
+            added_names = additions | moved_aliases
+            if baseline is not None:
+                repeat_paths = structure.repeats - baseline.repeats
+                for key in renamed:
+                    names = tuple(name for name, _index in key)
+                    # A joined text leaf keeps its name when it repeats. A
+                    # repeated ancestor still changes its group columns.
+                    repeatable = names[:-1] if mode == 'join' else names
+                    for depth in range(1, len(repeatable) + 1):
+                        if names[:depth] in repeat_paths:
+                            affected_repeats.add(names[:depth])
+                added_keys = {key for key, name in mapping.items() if name in added_names and key not in baseline.keys}
+            else:
+                # With only old labels, additions are attributable only if no
+                # saved label disappeared and could have been renamed instead.
+                added_keys = {key for key, name in mapping.items() if name in added_names} if not missing_columns else set()
+            location = self._xml_schema_location(stage, affected_repeats, added_keys)
+            if not location:
+                location = 'Der Abweichung kann keine eindeutige Stelle in einer XML-Datei zugeordnet werden.'
+                if saved_mismatch:
+                    location += ' Die gespeicherte Spaltenliste weicht von der gespeicherten XML-Struktur ab.'
             raise ValueError(
                 f'XML-Struktur hat sich geändert. Betroffene Spalten: {labels}. '
+                f'{location} '
                 'XML-Aufgabe öffnen und die Struktur erneut ermitteln. '
                 'Danach die Spaltenauswahl der nachfolgenden Aufgaben prüfen'
             )
+
+    def _xml_schema_location(self, stage: XmlStage, repeat_paths: set[tuple[str, ...]],
+                             added_keys: set[XmlKey]) -> str:
+        if not (repeat_paths or added_keys):
+            return ''
+        depths = sorted({len(path) for path in repeat_paths})
+        for source, fields in stage.rows(accepted=True):
+            self._check_cancelled()
+            added = None
+            repeated = None
+            for key in fields:
+                # The second sibling causes a scalar element to become repeated.
+                repeated = next((key[:depth] for depth in depths
+                                 if depth <= len(key) and key[depth - 1][1] == 1
+                                 and tuple(name for name, _index in key[:depth]) in repeat_paths), None)
+                if repeated is not None:
+                    break
+                if added is None and key in added_keys:
+                    added = key
+            if repeated is not None or added is not None:
+                kind = 'Wiederholtes XML-Element' if repeated is not None else 'Zusätzliches XML-Feld'
+                detail = f'{kind} in {source.label}'
+                key = repeated if repeated is not None else added
+                self._log('Abweichender XML-Pfad: /' + '/'.join(
+                    name if name.startswith(('@', '#')) else f'{name}[{index}]' for name, index in key
+                ))
+                position = self._xml_recheck_position(source, key)
+                if position is not None:
+                    line, column = position
+                    return f'{detail} (Zeile {line}, Spalte {column}).'
+                return f'{detail} (Zeile nicht eindeutig ermittelbar).'
+        return ''
+
+    def _xml_recheck_position(self, source: XmlSource, key: XmlKey) -> tuple[int, int] | None:
+        try:
+            path = Path(source.archive or source.path).resolve()
+            original = self.source_fingerprints.get(path)
+            before = path.stat()
+            if original is None or (before.st_size, before.st_mtime_ns) != (original.size, original.modified_ns):
+                return None
+            position = xml_element_position(source, key, check_cancelled=self._check_cancelled)
+            after = path.stat()
+            if (after.st_size, after.st_mtime_ns) == (before.st_size, before.st_mtime_ns):
+                return position
+        except ScenarioCancelled:
+            raise
+        except (OSError, EOFError, RuntimeError, BadZipFile, ZlibError, ValueError):
+            # Report the known source even if the diagnostic replay fails.
+            pass
+        return None
