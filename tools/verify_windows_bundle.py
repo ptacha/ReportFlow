@@ -4,7 +4,13 @@ import argparse
 from pathlib import Path
 
 
-def verify_bundle(root: str | Path, executable_name: str = "", *, require_gray8_helper: bool = False) -> list[str]:
+def verify_bundle(
+    root: str | Path,
+    executable_name: str = "",
+    *,
+    require_gray8_helper: bool = False,
+    require_pdfium: bool = False,
+) -> list[str]:
     folder = Path(root)
     errors: list[str] = []
     if not folder.is_dir():
@@ -41,6 +47,11 @@ def verify_bundle(root: str | Path, executable_name: str = "", *, require_gray8_
                 helper = helper_dir / name
                 if not helper.is_file() or helper.stat().st_size == 0:
                     errors.append(f"Windows-OCR-Helfer fehlt oder ist leer: _internal/app/{name}")
+        if require_pdfium:
+            for name in ("pypdfium2/version.json", "pypdfium2_raw/version.json", "pypdfium2_raw/pdfium.dll"):
+                artifact = internal / name
+                if not artifact.is_file() or artifact.stat().st_size == 0:
+                    errors.append(f"PDFium-Laufzeitdatei fehlt oder ist leer: _internal/{name}")
 
     for name in ("LICENSE", "NOTICE", "licenses"):
         if (folder / name).exists():
@@ -82,8 +93,11 @@ def main() -> int:
     parser.add_argument("bundle")
     parser.add_argument("--exe", default="")
     parser.add_argument("--require-gray8-helper", action="store_true")
+    parser.add_argument("--require-pdfium", action="store_true")
     args = parser.parse_args()
-    errors = verify_bundle(args.bundle, args.exe, require_gray8_helper=args.require_gray8_helper)
+    errors = verify_bundle(
+        args.bundle, args.exe, require_gray8_helper=args.require_gray8_helper, require_pdfium=args.require_pdfium,
+    )
     for error in errors:
         print(error)
     return 1 if errors else 0

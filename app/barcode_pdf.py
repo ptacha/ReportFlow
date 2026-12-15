@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 import math
 from pathlib import Path
+from threading import Lock
 from typing import Any
 
 from .barcode_damaged import read_damaged_code128
-from .barcode_deskew import deskew_barcode_crop, iter_deskewed_barcode_crops
+from .barcode_deskew import DeskewedBarcodeCrop, deskew_barcode_crop, iter_deskewed_barcode_crops
+from .barcode_legacy import read_legacy_damaged_bands
 from .barcode_matches import BarcodeMatches, DamagedBarcodeMatches
+from .core.execution import ScenarioCancelled
 from .pdf_barcode_options import BARCODE_PAGE_BYTES_PER_KB, BARCODE_TYPE_KEYS, barcode_page_limit_kb
 from .pdf_page_dimensions import pdf_page_format, pdf_page_size_cm
 from .pdf_source_images import pdf_source_image_values
@@ -24,6 +28,8 @@ BARCODE_MAX_RENDER_DIMENSION = 6000
 BARCODE_MAX_RENDER_BYTES = BARCODE_MAX_RENDER_DIMENSION ** 2
 _BARCODE_DETAIL_DPI = 450
 _DAMAGED_BARCODE_DETAIL_DPI = 600
+_LEGACY_BARCODE_DPI_SEQUENCE = (300, 600)
+_PDFIUM_LOCK = Lock()
 _DAMAGED_BARCODE_CONTRAST_THRESHOLDS = (100, 110)
 _BARCODE_DETAIL_DIMENSION = 1800
 _BARCODE_MAX_DETAIL_CROPS = 4
@@ -242,6 +248,55 @@ def _contrast_thresholds(image: Any, np: Any) -> tuple[int, ...]:
     return tuple(dict.fromkeys(int(levels[index]) for index in indices if index < levels.size - 1))
 
 
+def _close_legacy_document(document: Any) -> None:
+    with _PDFIUM_LOCK:
+        document.close()
+
+
+def _legacy_raster(document: Any, page_index: int, requested_dpi: int, minimum_dpi: int) -> tuple[Any, int] | None:
+    # PDFium calls are serialized within each worker process, even across documents.
+    # Copy the grayscale pixels before closing the bitmap, then decode outside the lock.
+    with _PDFIUM_LOCK, closing(document[page_index]) as page:
+        width, height = page.get_size()
+        if not all(math.isfinite(value) and value > 0 for value in (width, height)):
+            raise ValueError("Ungültige Seitengröße für die Barcode-Erkennung")
+        # A 600-DPI A4 grayscale page fits the byte budget even though its long side exceeds 6000 px.
+        max_side = 2 * BARCODE_MAX_RENDER_DIMENSION
+        max_scale = min(max_side / max(width, height), math.sqrt(BARCODE_MAX_RENDER_BYTES / width / height))
+        dpi = math.floor(min(requested_dpi, 72 * max_scale))
+        while dpi > minimum_dpi:
+            columns = math.ceil(width * dpi / 72)
+            rows = math.ceil(height * dpi / 72)
+            if columns <= max_side and rows <= max_side and ((columns + 3) // 4 * 4) * rows <= BARCODE_MAX_RENDER_BYTES:
+                with closing(page.render(scale=dpi / 72, grayscale=True)) as bitmap:
+                    return bitmap.to_numpy().copy(), dpi
+            dpi -= 1
+        return None
+
+
+def _scan_legacy_page(
+    document: Any, page_index: int, rect: Any, *,
+    rescan_after_detection: bool, check_cancelled: Callable[[], None] | None,
+) -> DamagedBarcodeMatches:
+    matches = DamagedBarcodeMatches()
+    last_dpi = 0
+    for requested_dpi in _LEGACY_BARCODE_DPI_SEQUENCE:
+        if check_cancelled is not None:
+            check_cancelled()
+        raster = _legacy_raster(document, page_index, requested_dpi, last_dpi)
+        if raster is None:
+            break
+        image, last_dpi = raster
+        scale_x = rect.width / image.shape[1]
+        scale_y = rect.height / image.shape[0]
+        candidates, small_band = read_legacy_damaged_bands(image, check_cancelled=check_cancelled)
+        matches.add(candidates, lambda x, y: (rect.x0 + x * scale_x, rect.y0 + y * scale_y))
+        del raster, image
+        if not small_band or (matches and not rescan_after_detection):
+            break
+    return matches
+
+
 def _scan_page(
     page: Any,
     *,
@@ -254,7 +309,11 @@ def _scan_page(
     rescan_after_detection: bool = False,
     check_cancelled: Callable[[], None] | None = None,
     detect_damaged: bool = False,
+    legacy_damaged: DamagedBarcodeMatches | None = None,
 ) -> list[dict[str, str]]:
+    if legacy_damaged and not formats and not rescan_after_detection and not legacy_damaged.has_unresolved:
+        return legacy_damaged.results
+
     first_request, retry_request = BARCODE_AUTOMATIC_DPI_SEQUENCE
     first_dpi = _render_dpi(page, first_request, pymupdf)
     retry_dpi = _render_dpi(page, retry_request, pymupdf)
@@ -263,7 +322,7 @@ def _scan_page(
         scan_plan.append((retry_request, retry_dpi))
 
     matches = BarcodeMatches(format_labels)
-    damaged = DamagedBarcodeMatches() if detect_damaged else None
+    damaged = legacy_damaged if legacy_damaged is not None else (DamagedBarcodeMatches() if detect_damaged else None)
 
     def needs_standard_search() -> bool:
         return bool(formats) and (rescan_after_detection or not matches.results)
@@ -317,12 +376,11 @@ def _scan_page(
             return None
 
     def read_crop_detail(
-        crop: Any, project: Callable[[float, float], tuple[float, float]], dpi: int,
-        *, standard: bool, scan_damaged: bool,
+        crop: DeskewedBarcodeCrop, project: Callable[[float, float], tuple[float, float]], dpi: int,
+        *, standard: bool, scan_damaged: bool, max_dpi: int = _BARCODE_DETAIL_DPI,
     ) -> tuple[int, bool]:
         if check_cancelled is not None:
             check_cancelled()
-        max_dpi = _BARCODE_DETAIL_DPI if standard else _DAMAGED_BARCODE_DETAIL_DPI
         detail = _detail_pixmap(page, crop.bounds, project, dpi, pymupdf, max_dpi=max_dpi)
         if detail is None:
             return dpi, False
@@ -398,10 +456,19 @@ def _scan_page(
                     detail_dpi, damage_detected = read_crop_detail(
                         crop, page_point, dpi, standard=standard_needs_detail, scan_damaged=damaged_needs_detail,
                     )
-                    if standard_needs_detail and damaged_needs_detail and not damage_detected:
-                        detail_dpi, _ = read_crop_detail(
-                            crop, page_point, detail_dpi, standard=False, scan_damaged=True,
-                        )
+                    if damaged_needs_detail and not damage_detected:
+                        try:
+                            detail_dpi, _ = read_crop_detail(
+                                crop, page_point, detail_dpi, standard=False, scan_damaged=True,
+                                max_dpi=_DAMAGED_BARCODE_DETAIL_DPI,
+                            )
+                        except ScenarioCancelled:
+                            raise
+                        except (RuntimeError, ValueError, MemoryError) as exc:
+                            if warnings is None:
+                                raise
+                            message = str(exc) or "Nicht genügend Arbeitsspeicher"
+                            warnings.append(f"Zusätzliche Barcode-Suche mit hoher Auflösung abgebrochen: {message}")
                     if detail_dpi > dpi:
                         detail_attempts += 1
         finally:
@@ -490,13 +557,21 @@ def scan_pdf_barcodes(path: str | Path | bytes, settings: dict[str, Any]) -> Bar
     detect_damaged = bool(settings.get("barcode_damaged_code128", False))
     if not formats and not detect_damaged:
         raise ValueError("Mindestens einen Barcode-Typ auswählen")
+    if detect_damaged:
+        try:
+            from pypdfium2 import PdfDocument, PdfiumError
+        except ImportError as exc:
+            raise RuntimeError("Für beschädigte Barcodes muss PDFium (pypdfium2) installiert sein") from exc
     limit_kb = barcode_page_limit_kb(settings)
     include_page_sizes = bool(settings.get("pdf_include_page_sizes", True))
     rescan_after_detection = bool(settings.get("pdf_rescan_after_detection", False))
     check_cancelled = settings.get("_cancel_check")
-    document = (pymupdf.open(stream=path, filetype="pdf") if isinstance(path, bytes)
-                else pymupdf.open(str(Path(path))))
-    try:
+    legacy_document = None
+    legacy_open_failed = False
+    with ExitStack() as stack:
+        document = (pymupdf.open(stream=path, filetype="pdf") if isinstance(path, bytes)
+                    else pymupdf.open(str(Path(path))))
+        stack.callback(document.close)
         page_count = int(document.page_count)
         page_numbers, warning = selected_pdf_pages(page_count, settings)
         warnings = [warning] if warning else []
@@ -518,6 +593,23 @@ def scan_pdf_barcodes(path: str | Path | bytes, settings: dict[str, Any]) -> Bar
                     continue
             page = document[page_number - 1]
             page_warnings: list[str] = []
+            legacy_damaged = None
+            if detect_damaged and not legacy_open_failed:
+                try:
+                    if legacy_document is None:
+                        with _PDFIUM_LOCK:
+                            legacy_document = PdfDocument(path)
+                        stack.callback(_close_legacy_document, legacy_document)
+                    legacy_damaged = _scan_legacy_page(
+                        legacy_document, page_number - 1, page.rect, rescan_after_detection=rescan_after_detection,
+                        check_cancelled=check_cancelled,
+                    )
+                except ScenarioCancelled:
+                    raise
+                except (PdfiumError, OSError, RuntimeError, ValueError, IndexError, MemoryError) as exc:
+                    legacy_open_failed = legacy_document is None
+                    message = str(exc) or "Nicht genügend Arbeitsspeicher"
+                    page_warnings.append(f"PDFium-Barcode-Suche fehlgeschlagen: {message}")
             try:
                 result.codes = _scan_page(
                     page,
@@ -530,6 +622,7 @@ def scan_pdf_barcodes(path: str | Path | bytes, settings: dict[str, Any]) -> Bar
                     rescan_after_detection=rescan_after_detection,
                     check_cancelled=check_cancelled,
                     detect_damaged=detect_damaged,
+                    legacy_damaged=legacy_damaged,
                 )
             except (ValueError, MemoryError) as exc:
                 message = str(exc) or "Nicht genügend Arbeitsspeicher"
@@ -546,8 +639,6 @@ def scan_pdf_barcodes(path: str | Path | bytes, settings: dict[str, Any]) -> Bar
                     page_warnings.append(f"Bildmaße konnten nicht ermittelt werden: {exc}")
             warnings.extend(f"Seite {page_number}: {message}" for message in page_warnings)
         return BarcodeScanResult(page_count=page_count, pages=page_results, warning="; ".join(warnings))
-    finally:
-        document.close()
 
 
 

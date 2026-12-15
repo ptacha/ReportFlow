@@ -107,14 +107,16 @@ def _centered_raster_barcode_pdf(widths: np.ndarray, *, blurred_gray: bool = Fal
         return document.tobytes(deflate=True)
 
 
-def _centered_tiny_barcode_pdf(widths: np.ndarray) -> bytes:
+def _centered_vector_barcode_pdf(
+    widths: np.ndarray, *, page_width: float = 180, barcode_height: float = 40,
+) -> bytes:
     edges = np.r_[0, np.cumsum(widths)]
     with pymupdf.open() as document:
-        page = document.new_page(width=180, height=100)
+        page = document.new_page(width=page_width, height=60 + barcode_height)
         x = (page.rect.width - edges[-1]) / 2
         shape = page.new_shape()
         for left, right in edges.reshape(-1, 2):
-            shape.draw_rect((x + left, 30, x + right, 70))
+            shape.draw_rect((x + left, 30, x + right, 30 + barcode_height))
         shape.finish(color=None, fill=(0, 0, 0))
         shape.commit()
         return document.tobytes()
@@ -134,12 +136,12 @@ def _add_human_readable_caption(page: pymupdf.Page, value: str, x: float, y: flo
         page.insert_text((origin, y), character, fontname="cour", fontsize=font_size)
 
 
-def _qr_code(page: pymupdf.Page, value: str, x: int, y: int) -> None:
+def _qr_code(page: pymupdf.Page, value: str, x: int, y: int, *, size: int = 88) -> None:
     code = zxingcpp.create_barcode(value, zxingcpp.BarcodeFormat.QRCode)
     image = np.asarray(zxingcpp.write_barcode_to_image(code, scale=4))
     height, width = image.shape
     pixmap = pymupdf.Pixmap(pymupdf.csGRAY, width, height, image.tobytes(), False)
-    page.insert_image(pymupdf.Rect(x, y, x + 88, y + 88), pixmap=pixmap)
+    page.insert_image(pymupdf.Rect(x, y, x + size, y + size), pixmap=pixmap)
 
 
 def write_barcode_sample(destination: Path) -> None:
@@ -359,6 +361,107 @@ class DamagedBarcodeScanTests(unittest.TestCase):
 
 
 class DamagedBarcodeGeometryTests(unittest.TestCase):
+    def test_damaged_fallback_keeps_the_450_dpi_pass_when_a_qr_code_is_already_found(self) -> None:
+        from app import barcode_pdf
+
+        widths = np.where(_guardless_wide_runs("A04077"), 0.30, 0.17)
+        left = 25.66
+        edges = left + np.r_[0, np.cumsum(widths)]
+        with pymupdf.open() as pdf, pymupdf.open() as stripe:
+            page = pdf.new_page(width=95, height=28)
+            stripe_page = stripe.new_page(width=85, height=28)
+            shape = stripe_page.new_shape()
+            for start, end in edges.reshape(-1, 2):
+                shape.draw_rect((start, 7, end, 21))
+            shape.finish(color=None, fill=(0, 0, 0), morph=(pymupdf.Point(left, 14), pymupdf.Matrix(1)))
+            shape.commit()
+            page.show_pdf_page(stripe_page.rect, stripe, 0)
+            _qr_code(page, "CONTROL-QR", 70, 1, size=22)
+            source = pdf.tobytes()
+
+        with patch.object(barcode_pdf, "read_legacy_damaged_bands", return_value=([], False)):
+            page, = barcode_pdf.scan_pdf_barcodes(source, ALL_TYPES).pages
+        self.assertCountEqual(page.codes, [
+            {"type": "QR Code", "value": "CONTROL-QR"},
+            {"type": DAMAGED, "value": "", "orientation_candidates": "A04077 / CCFEF1"},
+        ])
+
+    def test_existing_fallback_prefers_whole_barcode_when_legacy_cannot_read(self) -> None:
+        from app import barcode_pdf
+
+        value = "AP0$X2"
+        widths = np.where(_guardless_wide_runs(value), 21, 8)
+        # Two wide internal spaces isolate a smaller pattern that can read as M or -.
+        widths[[23, 33]] = 32
+        widths[24:33] = [16, 4, 16, 4, 4, 4, 5, 16, 5]
+        # Match the vector edges to integer pixels at both 200 and 300 DPI.
+        scale = 2 * 72 / 200
+        pdf = _centered_vector_barcode_pdf(
+            widths * scale, page_width=(widths.sum() + 240) * scale, barcode_height=120 * scale,
+        )
+        for repeat in (False, True):
+            with self.subTest(repeat=repeat), patch.object(
+                barcode_pdf, "read_legacy_damaged_bands", return_value=([], False),
+            ) as legacy:
+                result = barcode_pdf.scan_pdf_barcodes(pdf, {**ALL_TYPES, "pdf_rescan_after_detection": repeat})
+                legacy.assert_called()
+                self.assertEqual(result.pages[0].codes, [{"type": DAMAGED, "value": value}])
+
+    def test_separate_same_height_codes_are_not_combined_by_full_row_fallback(self) -> None:
+        from app.barcode_damaged import read_damaged_code128
+
+        values = ("AP-42X", "LONG-PART.92071")
+        rows = []
+        for value in values:
+            widths = np.where(_guardless_wide_runs(value), 8, 3)
+            rows.append(np.repeat(np.resize(np.array([0, 255], dtype=np.uint8), len(widths)), widths))
+        quiet = np.full(27, 255, dtype=np.uint8)
+        row = np.concatenate((quiet, rows[0], quiet, rows[1], quiet))
+        image = np.tile(row, (72, 1))
+        for turns in range(4):
+            with self.subTest(turns=turns):
+                found = read_damaged_code128(np.rot90(image, turns))
+                self.assertCountEqual([hit.text for hit in found], values)
+
+    def test_primary_legacy_normalizes_a_thin_bar_without_a_kdn_prefix_or_fixed_length(self) -> None:
+        from app.barcode_damaged import read_damaged_code128
+        from app.barcode_pdf import scan_pdf_barcodes
+
+        value = "AP0-7"
+        widths = np.where(_guardless_wide_runs(value), 21, 8)
+        self.assertEqual(widths[22], 8)
+        widths[22] = 3  # Thin black bar outside the strict reader's permitted width.
+        scale = 2 * 72 / 200
+        pdf = _centered_vector_barcode_pdf(
+            widths * scale, page_width=(widths.sum() + 240) * scale, barcode_height=120 * scale,
+        )
+        with pymupdf.open(stream=pdf, filetype="pdf") as source:
+            pixmap = source[0].get_pixmap(dpi=300, colorspace=pymupdf.csGRAY, alpha=False)
+            samples = np.frombuffer(pixmap.samples_mv, dtype=np.uint8).reshape((pixmap.height, pixmap.stride))
+            image = samples[:, :pixmap.width]
+            self.assertEqual(read_damaged_code128(image), [])
+        result = scan_pdf_barcodes(pdf, ALL_TYPES)
+        self.assertEqual(result.pages[0].codes, [{"type": DAMAGED, "value": value}])
+
+    def test_legacy_pdfium_retries_a_small_band_without_affecting_standard_only_search(self) -> None:
+        import pypdfium2
+        from app.barcode_pdf import scan_pdf_barcodes
+
+        value = "KDN-12345678"
+        pdf = _centered_vector_barcode_pdf(np.where(_guardless_wide_runs(value), 0.42, 0.15))
+        with patch.object(pypdfium2.PdfPage, "render", autospec=True, side_effect=pypdfium2.PdfPage.render) as render:
+            result = scan_pdf_barcodes(pdf, {**ALL_TYPES, "barcode_damaged_code128": False})
+            self.assertEqual(result.pages[0].codes, [])
+            render.assert_not_called()
+
+            damaged_only = dict.fromkeys(ALL_TYPES, False) | {"barcode_damaged_code128": True}
+            result = scan_pdf_barcodes(pdf, damaged_only)
+            hits = result.pages[0].codes
+            self.assertEqual(len(hits), 1)
+            self.assertEqual(hits[0]["type"], DAMAGED)
+            self.assertIn(value, hits[0]["orientation_candidates"])
+            self.assertEqual([round(call.kwargs["scale"] * 72) for call in render.call_args_list], [300, 600])
+
     def test_pdf_scan_recovers_centered_guardless_barcodes(self) -> None:
         from app.barcode_pdf import scan_pdf_barcodes
 
@@ -370,7 +473,7 @@ class DamagedBarcodeGeometryTests(unittest.TestCase):
              "BCJDEGHAMY5U / KDN-12345678"),
             ("single widened bar", _centered_raster_barcode_pdf(widened_bar),
              "BCJDEGHAMY5U / KDN-12345678"),
-            ("fine bars require a high-resolution render", _centered_tiny_barcode_pdf(np.where(wide_runs, 0.42, 0.15)),
+            ("fine bars require a high-resolution render", _centered_vector_barcode_pdf(np.where(wide_runs, 0.42, 0.15)),
              "BCJDEGHAMY5U / KDN-12345678"),
             ("blurred dark-on-gray code", _centered_raster_barcode_pdf(
                 np.where(_guardless_wide_runs("AB-42X"), 8, 3), blurred_gray=True,

@@ -248,6 +248,9 @@ echo Erzeuge Windows-Programm...
   --collect-all access_parser ^
   --collect-all construct ^
   --collect-all pymupdf ^
+  --collect-data pypdfium2 ^
+  --collect-data pypdfium2_raw ^
+  --collect-binaries pypdfium2_raw ^
   --hidden-import reportflow_embedded_third_party_licenses ^
   --hidden-import zxingcpp ^
   main.py
@@ -275,7 +278,7 @@ if exist "_license_embed" rmdir /s /q "_license_embed"
 set "BUILD_STAGE=Bundle-Pruefung"
 echo.
 echo Pruefe Vollstaendigkeit der Windows-Build-Ausgabe...
-"%PYTHON%" tools\verify_windows_bundle.py "dist\ReportFlow" --exe "%EXE_NAME%" --require-gray8-helper
+"%PYTHON%" tools\verify_windows_bundle.py "dist\ReportFlow" --exe "%EXE_NAME%" --require-gray8-helper --require-pdfium
 if errorlevel 1 goto :error
 
 set "BUILD_STAGE=EXE-Self-Test"
@@ -313,7 +316,7 @@ del /q "%GUI_SMOKE_FILE%"
 set "BUILD_STAGE=Finale Bundle-Pruefung"
 echo.
 echo Pruefe finale Windows-Ausgabe nach dem EXE-Self-Test und GUI-Smoke-Test erneut...
-"%PYTHON%" tools\verify_windows_bundle.py "dist\ReportFlow" --exe "%EXE_NAME%" --require-gray8-helper
+"%PYTHON%" tools\verify_windows_bundle.py "dist\ReportFlow" --exe "%EXE_NAME%" --require-gray8-helper --require-pdfium
 if errorlevel 1 goto :error
 
 set "BUILD_STAGE=Abgeschlossen"

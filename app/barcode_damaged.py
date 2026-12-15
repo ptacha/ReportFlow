@@ -273,19 +273,22 @@ def _read_line(line: bytes) -> tuple[_LineMatch, ...]:
                 if min(quiet_left, quiet_right) >= _QUIET_MODULES * module:
                     matches.append(_LineMatch(values, left, right, module))
         first = stop
-    if matches or not separators.size or transitions.size % 10:
+    if not separators.size or transitions.size % 10:
         return tuple(matches)
 
-    # A thin bar next to a wide data space can split one isolated barcode.
+    # A split can leave a plausible fragment inside one barcode. Try the
+    # enclosing row with its own quiet zones and full inter-symbol gap checks.
     left, right = int(starts[0]), int(ends[-1])
     quiet = min(left, dark.size - right)
     if quiet < _QUIET_MODULES:
-        return ()
+        return tuple(matches)
     decoded = _read_widths(np.diff(transitions))
     if decoded is None:
-        return ()
+        return tuple(matches)
     values, module = decoded
-    return (_LineMatch(values, left, right, module),) if quiet >= _QUIET_MODULES * module else ()
+    if quiet >= _QUIET_MODULES * module:
+        return (_LineMatch(values, left, right, module),)
+    return tuple(matches)
 
 
 def _stripes(

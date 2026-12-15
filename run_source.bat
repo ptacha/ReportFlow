@@ -74,7 +74,7 @@ if errorlevel 1 (
     goto :error
 )
 
-rem Зависимости сверяются один раз для каждой версии ReportFlow и сохраняются в .venv.
+rem Зависимости сверяются при обновлении версии ReportFlow или списка пакетов.
 set "APP_VERSION="
 set "VERSION_FILE=%TEMP%\reportflow_source_version_%RANDOM%_%RANDOM%.txt"
 if exist "%VERSION_FILE%" del /q "%VERSION_FILE%"
@@ -92,12 +92,17 @@ if not defined APP_VERSION (
 )
 
 set "REQ_STAMP=%SOURCE_VENV%\.reportflow_requirements_%APP_VERSION%.ok"
-if exist "%REQ_STAMP%" goto :dependencies_ready
+if not exist "%REQ_STAMP%" goto :install_dependencies
+fc /b "%REQ_STAMP%" "requirements.txt" >nul 2>nul
+if not errorlevel 1 goto :dependencies_ready
+
+:install_dependencies
 echo.
 echo Pruefe und installiere ReportFlow-Abhaengigkeiten...
 "%PYTHON%" -m pip install --disable-pip-version-check --only-binary=zxing-cpp -r requirements.txt
 if errorlevel 1 goto :dependency_error
-> "%REQ_STAMP%" echo %APP_VERSION%
+copy /y "requirements.txt" "%REQ_STAMP%" >nul
+if errorlevel 1 goto :dependency_error
 
 :dependencies_ready
 echo.

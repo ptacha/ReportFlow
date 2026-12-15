@@ -51,7 +51,8 @@ def test_run_tests_uses_full_pytest_suite_instead_of_unittest_discovery():
 
 def test_source_batch_preserves_dependency_install_exit_code_outside_parenthesized_block():
     text = (ROOT / "run_source.bat").read_text(encoding="utf-8")
-    assert 'if exist "%REQ_STAMP%" goto :dependencies_ready' in text
+    assert 'fc /b "%REQ_STAMP%" "requirements.txt" >nul 2>nul\nif not errorlevel 1 goto :dependencies_ready' in text
+    assert 'copy /y "requirements.txt" "%REQ_STAMP%" >nul' in text
     assert 'if errorlevel 1 goto :dependency_error' in text
     assert ':dependency_error\nset "DEPENDENCY_ERROR=%ERRORLEVEL%"' in text
     dependency_install = text.index('"%PYTHON%" -m pip install --disable-pip-version-check --only-binary=zxing-cpp -r requirements.txt')

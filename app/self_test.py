@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 
@@ -20,11 +21,17 @@ def run_self_test(marker_path: str | Path) -> int:
             import access_parser  # noqa: F401
             import construct  # noqa: F401
             import pypdf  # noqa: F401
+            import pypdfium2
             import pyodbc  # noqa: F401
             import pymupdf  # noqa: F401
             import tabulate  # noqa: F401
             import xlrd  # noqa: F401
             import zxingcpp  # noqa: F401
+
+            with pypdfium2.PdfDocument.new() as pdf, closing(pdf.new_page(16, 8)) as page:
+                with closing(page.render(grayscale=True)) as bitmap:
+                    if bitmap.to_numpy().shape != (8, 16):
+                        raise RuntimeError("PDFium-Graustufenrasterung fehlgeschlagen")
 
         from .license_documents import PROJECT_LICENSES, THIRD_PARTY_LICENSES
         if "ReportFlow - AGPLv3" not in PROJECT_LICENSES:

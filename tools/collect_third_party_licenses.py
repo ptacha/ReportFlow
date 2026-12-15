@@ -65,9 +65,17 @@ def _runtime_closure(root_names: list[str]) -> list[metadata.Distribution]:
 
 def _license_files(dist: metadata.Distribution) -> list[Path]:
     found: list[Path] = []
+    declared = {name.replace("\\", "/") for name in dist.metadata.get_all("License-File", [])}
     for entry in dist.files or ():
-        name = Path(str(entry)).name.lower()
-        if not any(marker in name for marker in LICENSE_MARKERS):
+        relative = Path(str(entry))
+        parts = relative.parts
+        is_declared = (
+            len(parts) >= 3
+            and parts[0].endswith(".dist-info")
+            and parts[1] == "licenses"
+            and "/".join(parts[2:]) in declared
+        )
+        if not is_declared and not any(marker in relative.name.lower() for marker in LICENSE_MARKERS):
             continue
         path = Path(dist.locate_file(entry))
         if path.is_file():

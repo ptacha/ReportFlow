@@ -48,7 +48,7 @@ def main(argv: list[str] | None = None) -> int:
     requirements = pinned_requirements(path)
     required_names = {
         "pyside6", "numpy", "pandas", "openpyxl", "pypdf", "xlrd",
-        "access-parser", "construct", "tabulate", "pyodbc", "pymupdf",
+        "access-parser", "construct", "tabulate", "pyodbc", "pymupdf", "pypdfium2",
         "zxing-cpp", "pytest", "pyinstaller",
     }
     actual = {line.split("==", 1)[0].casefold() for line in requirements}
