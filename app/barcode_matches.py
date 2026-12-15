@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from math import hypot, isfinite
 from typing import Any
 
@@ -71,10 +72,10 @@ def _same_location(first: _Position, second: _Position, *, linear: bool) -> bool
 
 
 def _matched_location(
-    position: _Position | None, known: list[_Position | None], used: set[int], *, linear: bool,
+    position: _Position | None, known: Iterable[tuple[int, _Position | None]], used: set[int], *, linear: bool,
 ) -> int | None:
     unlocated = None
-    for index, previous in enumerate(known):
+    for index, previous in known:
         if position is None or previous is None:
             if unlocated is None and index not in used:
                 unlocated = index
@@ -105,11 +106,77 @@ class BarcodeMatches:
             position = _page_position(barcode, project)
             known = self._locations.setdefault(key, [])
             used = used_locations.setdefault(key, set())
-            index = _matched_location(position, known, used, linear=label in {"Code 39", "Code 128", DAMAGED_BARCODE_LABEL})
+            index = _matched_location(
+                position, enumerate(known), used, linear=label in {"Code 39", "Code 128", DAMAGED_BARCODE_LABEL},
+            )
             if index is None:
                 index = len(known)
                 known.append(position)
                 self.results.append({"type": label, "value": value})
             elif known[index] is None:
                 known[index] = position
+            used.add(index)
+
+
+@dataclass
+class _DamagedOccurrence:
+    position: _Position | None
+    candidates: set[str] = field(default_factory=set)
+    resolved: set[str] = field(default_factory=set)
+
+
+class DamagedBarcodeMatches:
+    """Keep distinct physical occurrences and combine direction evidence across scans."""
+
+    def __init__(self) -> None:
+        self._occurrences: list[_DamagedOccurrence] = []
+
+    def __bool__(self) -> bool:
+        return bool(self._occurrences)
+
+    @property
+    def has_unresolved(self) -> bool:
+        return any(len(match.resolved) != 1 for match in self._occurrences)
+
+    @property
+    def results(self) -> list[dict[str, str]]:
+        results = []
+        for match in self._occurrences:
+            if len(match.resolved) == 1:
+                results.append({"type": DAMAGED_BARCODE_LABEL, "value": next(iter(match.resolved))})
+            else:
+                results.append({
+                    "type": DAMAGED_BARCODE_LABEL,
+                    "value": "",
+                    "orientation_candidates": " / ".join(sorted(match.candidates)),
+                })
+        return results
+
+    def add(self, decoded: Iterable[Any], project: _PointProjection) -> None:
+        used: set[int] = set()
+        for barcode in decoded:
+            if not bool(getattr(barcode, "valid", True)):
+                continue
+            value = str(getattr(barcode, "text", "") or "")
+            candidates = set(getattr(barcode, "candidate_values", ()))
+            if value:
+                candidates.add(value)
+            if not candidates:
+                continue
+
+            position = _page_position(barcode, project)
+            compatible = (
+                (index, match.position) for index, match in enumerate(self._occurrences)
+                if match.candidates & candidates
+            )
+            index = _matched_location(position, compatible, used, linear=True)
+            if index is None:
+                index = len(self._occurrences)
+                self._occurrences.append(_DamagedOccurrence(position))
+            occurrence = self._occurrences[index]
+            if occurrence.position is None:
+                occurrence.position = position
+            occurrence.candidates.update(candidates)
+            if value:
+                occurrence.resolved.add(value)
             used.add(index)

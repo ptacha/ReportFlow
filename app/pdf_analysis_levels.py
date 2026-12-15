@@ -5,6 +5,7 @@ from .system_columns import service_column_name
 """Optional, read-only PDF inspection levels and stable output schemas."""
 
 PDF_DEPTHS: tuple[tuple[int, str, str], ...] = (
+    (0, "Nur Seitenprüfungen", "Grunddaten je PDF und aktivierte Seitenprüfungen"),
     (1, "Standard", "ReportFlow: PDF-Version, Seiten, XMP/PDF/A-Angabe, Text/OCR und eingebettete Dateien"),
     (2, "Struktur", "Standard + qpdf: PDF-Struktur, XRef-Warnungen, Verschlüsselung und Linearisation"),
     (3, "Inhalt", "Struktur + Poppler: Tagged PDF, Formulare, JavaScript, Schriften und Bildauflösungen"),
@@ -18,6 +19,7 @@ PDF_PAGE_CM_SIZE = service_column_name("Seitengröße in cm")
 PDF_PAGE_FORMAT = service_column_name("Seitenformat")
 PDF_IMAGE_DPI = service_column_name("Bildauflösung im PDF (DPI)")
 PDF_IMAGE_CM_SIZE = service_column_name("Bildgröße im PDF in cm")
+PDF_FRAME_PAGE_SUMMARY = service_column_name("Seiten mit schwarzem Rahmen")
 
 PDF_EXTENDED_COLUMNS: tuple[str, ...] = (
     service_column_name("PDF/A-Hauptdokument laut XMP"),
@@ -43,9 +45,29 @@ PDF_ATTACHMENT_COLUMNS: tuple[str, ...] = (
 
 def pdf_depth(settings: dict | None) -> int:
     try:
-        return max(1, min(5, int((settings or {}).get("pdf_analysis_depth", 1))))
+        value = (settings or {}).get("pdf_analysis_depth", 1)
+        if isinstance(value, bool):
+            return 1
+        depth = int(value)
+        return 0 if depth == 0 else max(1, min(5, depth))
     except (ValueError, TypeError):
         return 1
+
+
+def pdf_page_checks_error(settings: dict | None) -> str:
+    options = settings or {}
+    if options.get("pdf_check_black_frame"):
+        from .pdf_frame_check import pdf_frame_page_range
+
+        try:
+            pdf_frame_page_range(options, 1)
+        except ValueError as exc:
+            return str(exc)
+    elif pdf_depth(options) == 0 and not (
+        options.get("pdf_include_page_overview") or options.get("pdf_check_blank_pages")
+    ):
+        return "Eine Seitenübersicht oder mindestens eine Seitenprüfung auswählen"
+    return ""
 
 
 def pdf_attachment_output(step: dict) -> str:
@@ -56,9 +78,16 @@ def pdf_attachment_output(step: dict) -> str:
 
 
 def pdf_result_columns(settings: dict | None) -> list[str]:
-    from .system_columns import PDF_PAGE_COUNT_SCHEMA
-    columns = list(PDF_PAGE_COUNT_SCHEMA)
-    if pdf_depth(settings) > 1:
+    from .system_columns import DATEINAME, FEHLERMELDUNG, LESESTATUS, PDF_PAGE_COUNT_SCHEMA, SEITENANZAHL, VOLLSTAENDIGER_PFAD
+
+    depth = pdf_depth(settings)
+    if depth == 0:
+        columns = [DATEINAME, VOLLSTAENDIGER_PFAD, SEITENANZAHL, LESESTATUS, FEHLERMELDUNG]
+    else:
+        columns = list(PDF_PAGE_COUNT_SCHEMA)
+    if (settings or {}).get("pdf_check_black_frame"):
+        columns.insert(columns.index(LESESTATUS), PDF_FRAME_PAGE_SUMMARY)
+    if depth > 1:
         columns.extend(PDF_EXTENDED_COLUMNS)
     return columns
 

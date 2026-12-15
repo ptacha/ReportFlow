@@ -256,16 +256,16 @@ def test_pdf_all_five_labels_inside_row_centered_on_real_ticks_no_map_warning(gu
             assert slider.width() == row.width()
             labels = row.findChildren(QLabel)
             assert [label.text() for label in labels] == [name for _, name, _ in PDF_DEPTHS]
-            for level, label in enumerate(labels, 1):
+            for (level, _name, _description), label in zip(PDF_DEPTHS, labels):
                 assert label.isVisible()
                 assert label.geometry().left() >= -1
                 assert label.geometry().right() <= row.width()
                 center = row.mapFromGlobal(slider.mapToGlobal(QPoint(slider._tick_x(level), 0))).x()
                 assert abs(label.geometry().center().x() - center) <= 2
-            for level in range(1, 6):
+            for (level, _name, _description), label in zip(PDF_DEPTHS, labels):
                 slider.setValue(level)
                 gui.processEvents()
-                assert labels[level - 1].font().bold()
+                assert label.font().bold()
         assert not any("parent must be in parent hierarchy" in warning for warning in warnings)
     finally:
         qInstallMessageHandler(previous)

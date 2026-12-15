@@ -163,6 +163,10 @@ STEP_TEMPLATES: dict[str, dict[str, Any]] = {
         "poppler_path": "",
         "pdf_include_page_overview": False,
         "pdf_check_blank_pages": False,
+        "pdf_check_black_frame": False,
+        "pdf_frame_scan_scope": "range",
+        "pdf_frame_page_start": 1,
+        "pdf_frame_page_end": 5,
         "pdf_page_format_tolerance_cm": PDF_PAGE_FORMAT_TOLERANCE_CM,
     },
     "pdf_barcode_scan": {

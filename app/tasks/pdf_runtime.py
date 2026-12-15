@@ -9,13 +9,14 @@ from typing import Any
 from ..core.diagnostics import log_ignored_exception
 from ..core.execution import StepOutcome, ScenarioCancelled
 from ..pdf_analysis_levels import (
-    PDF_ATTACHMENT_COLUMNS, PDF_EXTENDED_INTEGER_TYPES, PDF_IMAGE_CM_SIZE, PDF_IMAGE_DPI,
+    PDF_ATTACHMENT_COLUMNS, PDF_EXTENDED_INTEGER_TYPES, PDF_FRAME_PAGE_SUMMARY, PDF_IMAGE_CM_SIZE, PDF_IMAGE_DPI,
     PDF_IMAGE_PIXEL_SIZE, PDF_PAGE_BYTE_SIZE, PDF_PAGE_CM_SIZE, PDF_PAGE_FORMAT,
-    pdf_attachment_output, pdf_barcode_result_columns, pdf_depth, pdf_result_columns,
+    pdf_attachment_output, pdf_barcode_result_columns, pdf_depth, pdf_page_checks_error, pdf_result_columns,
 )
 from ..pdf_barcode_options import BARCODE_TYPE_KEYS, barcode_page_limit_kb
 from ..pdf_embedded_inspection import analyse_attachments
 from ..pdf_external_tools import selected_pdf_tools, examine_pdf_externally
+from ..pdf_frame_check import read_pdf_frame_check
 from ..pdf_page_inventory import (
     PDF_PAGE_INVENTORY_TYPES, pdf_page_inventory_columns, pdf_page_inventory_enabled,
     pdf_page_inventory_frame, pdf_page_inventory_output, read_pdf_page_inventory,
@@ -93,6 +94,7 @@ def _pdf_barcode_read(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[
 
         rows: list[dict[str, Any]] = []
         has_barcodes = False
+        ambiguous_pages: list[str] = []
         for page_result in result.pages:
             page_dimensions: dict[str, str | int] = {}
             if page_result.page_size_bytes is not None:
@@ -130,7 +132,15 @@ def _pdf_barcode_read(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[
                 )
                 continue
             has_barcodes = True
+            if any(code.get("orientation_candidates") for code in codes):
+                ambiguous_pages.append(str(page_result.page))
             for number, code in enumerate(codes, start=1):
+                status = "Teilweise" if warning else "Erfolgreich"
+                message = warning
+                if candidates := code.get("orientation_candidates"):
+                    status = "Mehrdeutig"
+                    detail = f"Leserichtung mehrdeutig. Mögliche Barcode-Werte sind {candidates}"
+                    message = " ".join(part for part in (detail, warning) if part)
                 rows.append(
                     barcode_result_row(
                         path,
@@ -141,11 +151,15 @@ def _pdf_barcode_read(payload: tuple[str | PdfSource, dict[str, Any]]) -> tuple[
                         number=number,
                         barcode_type=str(code.get("type", "")),
                         barcode_value=str(code.get("value", "")),
-                        status="Teilweise" if warning else "Erfolgreich",
-                        message=warning,
+                        status=status,
+                        message=message,
                         page_dimensions=page_dimensions,
                     )
                 )
+        if ambiguous_pages:
+            pages = ", ".join(ambiguous_pages)
+            note = f"{path.name}: Mehrdeutige Leserichtung bei beschädigten Barcodes auf Seite(n) {pages}"
+            warning = " ".join(part for part in (warning, note) if part)
         return rows, True, has_barcodes, warning
     except ScenarioCancelled:
         raise
@@ -174,8 +188,8 @@ def _pdf_analysis_read(path_value: str | tuple[str | PdfSource, dict[str, Any]])
     path_string = path_value[0] if isinstance(path_value, tuple) else path_value
     depth = pdf_depth(settings)
     include_pages = pdf_page_inventory_enabled(settings)
+    include_frame = bool(settings.get("pdf_check_black_frame"))
     check = settings.get("_cancel_check") or (lambda: None)
-    from pypdf import PdfReader
 
     path = path_string if isinstance(path_string, PdfSource) else pdf_source(path_string)
     attachments: list[dict[str, Any]] = []
@@ -183,6 +197,7 @@ def _pdf_analysis_read(path_value: str | tuple[str | PdfSource, dict[str, Any]])
     extensions: dict[str, Any] = {}
     encrypted = False
     page_count: int | str = ""
+    frame_summary = ""
     version = ""
     text_layer = False
     ocr_layer = False
@@ -193,69 +208,89 @@ def _pdf_analysis_read(path_value: str | tuple[str | PdfSource, dict[str, Any]])
     error_parts: list[str] = []
     warning = ""
     ok = False
+    share_local_snapshot = depth > 1 or include_pages or (depth == 1 and include_frame)
     try:
         with materialized_pdf_source(
-            path, snapshot_network=depth > 1 or include_pages, check_cancelled=check,
+            path, snapshot_network=share_local_snapshot, check_cancelled=check,
         ) as local_pdf:
-            with local_pdf.open("rb") as handle:
-                reader = PdfReader(handle, strict=False)
-                encrypted = bool(reader.is_encrypted)
-                version = pdf_version(reader)
-                if encrypted:
+            if depth:
+                from pypdf import PdfReader
+
+                with local_pdf.open("rb") as handle:
+                    reader = PdfReader(handle, strict=False)
+                    encrypted = bool(reader.is_encrypted)
+                    version = pdf_version(reader)
+                    if encrypted:
+                        try:
+                            reader.decrypt("")
+                        except Exception as exc:
+                            log_ignored_exception(f"PDF-Entschlüsselung ohne Kennwort ist fehlgeschlagen: {path}", exc)
+                    page_count = len(reader.pages)
+                    metadata = None
                     try:
-                        reader.decrypt("")
+                        metadata = reader.metadata
                     except Exception as exc:
-                        log_ignored_exception(f"PDF-Entschlüsselung ohne Kennwort ist fehlgeschlagen: {path}", exc)
-                page_count = len(reader.pages)
-                metadata = None
-                try:
-                    metadata = reader.metadata
-                except Exception as exc:
-                    error_parts.append(f"Metadaten: {exc}")
-                title = metadata_value(metadata, "title")
-                author = metadata_value(metadata, "author")
-                subject = metadata_value(metadata, "subject")
-                keywords = metadata_value(metadata, "keywords")
-                creator = metadata_value(metadata, "creator")
-                producer = metadata_value(metadata, "producer")
-                pdf_created = metadata_value(metadata, "creation_date")
-                pdf_modified = metadata_value(metadata, "modification_date")
-                try:
-                    embedded_names = attachment_names(reader)
-                except Exception as exc:
-                    error_parts.append(f"Eingebettete Dateien: {exc}")
-                try:
-                    xmp_metadata, xmp_pairs = extract_xmp_pairs(reader)
-                    declared_standard = declared_pdf_standard(reader, xmp_pairs)
-                except Exception as exc:
-                    error_parts.append(f"XMP: {exc}")
-                try:
-                    text_layer, ocr_layer = detect_text_and_ocr_layers(reader)
-                except Exception as exc:
-                    error_parts.append(f"Text-/OCR-Schicht: {exc}")
-                if depth >= 5:
+                        error_parts.append(f"Metadaten: {exc}")
+                    title = metadata_value(metadata, "title")
+                    author = metadata_value(metadata, "author")
+                    subject = metadata_value(metadata, "subject")
+                    keywords = metadata_value(metadata, "keywords")
+                    creator = metadata_value(metadata, "creator")
+                    producer = metadata_value(metadata, "producer")
+                    pdf_created = metadata_value(metadata, "creation_date")
+                    pdf_modified = metadata_value(metadata, "modification_date")
                     try:
-                        attachments, summary = analyse_attachments(reader, path.name, path.path)
-                        extensions.update(summary)
-                        inspection_status = str(summary.get(service_column_name("Anlagen-Prüfstatus"), ""))
-                        if inspection_status in {"Fehler", "Begrenzt"}:
-                            details = [
-                                f"{item.get(service_column_name('Anlage'), '')}: {item.get(service_column_name('Anlagenstatus'), '')}"
-                                for item in attachments
-                                if str(item.get(service_column_name("Anlagenstatus"), "")).startswith(("Lesefehler:", "Zu groß"))
-                            ]
-                            if inspection_status == "Begrenzt":
-                                details.append("Anlagenprüfung wegen Größen- oder Anzahlgrenze unvollständig")
-                            error_parts.append("Anlagenanalyse: " + "; ".join(details or ["Prüfung unvollständig"]))
+                        embedded_names = attachment_names(reader)
                     except Exception as exc:
-                        extensions[service_column_name("Anlagen-Prüfstatus")] = "Fehler"
-                        error_parts.append(f"Anlagenanalyse: {str(exc)[:250]}")
+                        error_parts.append(f"Eingebettete Dateien: {exc}")
+                    try:
+                        xmp_metadata, xmp_pairs = extract_xmp_pairs(reader)
+                        declared_standard = declared_pdf_standard(reader, xmp_pairs)
+                    except Exception as exc:
+                        error_parts.append(f"XMP: {exc}")
+                    try:
+                        text_layer, ocr_layer = detect_text_and_ocr_layers(reader)
+                    except Exception as exc:
+                        error_parts.append(f"Text-/OCR-Schicht: {exc}")
+                    if depth >= 5:
+                        try:
+                            attachments, summary = analyse_attachments(reader, path.name, path.path)
+                            extensions.update(summary)
+                            inspection_status = str(summary.get(service_column_name("Anlagen-Prüfstatus"), ""))
+                            if inspection_status in {"Fehler", "Begrenzt"}:
+                                details = [
+                                    f"{item.get(service_column_name('Anlage'), '')}: {item.get(service_column_name('Anlagenstatus'), '')}"
+                                    for item in attachments
+                                    if str(item.get(service_column_name("Anlagenstatus"), "")).startswith(("Lesefehler:", "Zu groß"))
+                                ]
+                                if inspection_status == "Begrenzt":
+                                    details.append("Anlagenprüfung wegen Größen- oder Anzahlgrenze unvollständig")
+                                error_parts.append("Anlagenanalyse: " + "; ".join(details or ["Prüfung unvollständig"]))
+                        except Exception as exc:
+                            extensions[service_column_name("Anlagen-Prüfstatus")] = "Fehler"
+                            error_parts.append(f"Anlagenanalyse: {str(exc)[:250]}")
+            if include_frame:
+                try:
+                    total_pages, matches, checked, frame_errors = read_pdf_frame_check(local_pdf, settings, check)
+                    if page_count == "":
+                        page_count = total_pages
+                    elif total_pages != page_count:
+                        error_parts.append("Rahmenprüfung: Abweichende Seitenanzahl erkannt")
+                    if checked:
+                        frame_summary = f"{matches} von {checked}"
+                    error_parts.extend(f"Rahmenprüfung: {error}" for error in frame_errors)
+                except ScenarioCancelled:
+                    raise
+                except (ImportError, OSError, RuntimeError, ValueError, MemoryError) as exc:
+                    error_parts.append(f"Rahmenprüfung: {str(exc)[:250]}")
             if include_pages:
                 try:
                     page_rows, failed_pages = read_pdf_page_inventory(local_pdf, path, settings, check)
                     if failed_pages:
                         error_parts.append(f"Seitenübersicht: Unvollständig geprüfte Seiten: {failed_pages}")
-                    if page_rows and page_rows[0][SEITENANZAHL] != page_count:
+                    if page_count == "":
+                        page_count = page_rows[0][SEITENANZAHL] if page_rows else 0
+                    elif page_rows and page_rows[0][SEITENANZAHL] != page_count:
                         error_parts.append("Seitenübersicht: Abweichende Seitenanzahl erkannt")
                 except ScenarioCancelled:
                     raise
@@ -272,8 +307,11 @@ def _pdf_analysis_read(path_value: str | tuple[str | PdfSource, dict[str, Any]])
                 except Exception as exc:
                     error_parts.append(f"Externe PDF-Prüfung: {str(exc)[:250]}")
         check()
-        ok = True
-        if error_parts:
+        ok = page_count != ""
+        if not ok:
+            status = "Fehler"
+            warning = f"PDF konnte nicht gelesen werden: {path.name}: " + "; ".join(error_parts)
+        elif error_parts:
             status = "Teilweise"
             warning = f"PDF-Analyse unvollständig: {path.name}: " + "; ".join(error_parts)
     except ScenarioCancelled:
@@ -292,6 +330,10 @@ def _pdf_analysis_read(path_value: str | tuple[str | PdfSource, dict[str, Any]])
         PDF_ERSTELLT_AM: pdf_created, PDF_GEAENDERT_AM: pdf_modified, DEKLARIERTER_PDF_STANDARD: declared_standard,
         XMP_METADATEN: xmp_metadata, LESESTATUS: status, FEHLERMELDUNG: "; ".join(part for part in error_parts if part),
     }
+    if include_frame:
+        row[PDF_FRAME_PAGE_SUMMARY] = frame_summary
+    if depth == 0:
+        row = {name: row[name] for name in pdf_result_columns(settings)}
     if depth > 1:
         resolved = settings.get("_resolved_tools")
         if not isinstance(resolved, dict):
@@ -452,6 +494,9 @@ class PdfTaskRuntimeMixin:
 
     def _pdf_page_count(self, step: dict[str, Any]) -> DiskTableRef | StepOutcome:
         settings = step.get("settings", {}) or {}
+        check_error = pdf_page_checks_error(settings)
+        if check_error:
+            raise ValueError(check_error)
         depth = pdf_depth(settings)
         self._log("Ermitteln der PDF-Dateien für die Analyse...")
         self._report_task_progress(0, 0, "Ermitteln der PDF-Dateien...")
@@ -472,7 +517,7 @@ class PdfTaskRuntimeMixin:
         if depth > 1:
             work_settings["_resolved_tools"] = tools
         columns = pdf_result_columns(settings)
-        kinds = dict(_PDF_ANALYSIS_INTEGER_TYPES)
+        kinds = {name: kind for name, kind in _PDF_ANALYSIS_INTEGER_TYPES.items() if name in columns}
         if depth > 1:
             kinds.update(PDF_EXTENDED_INTEGER_TYPES)
         table_name = self._store().new_name(str(step.get("output") or "pdf_analysis"))

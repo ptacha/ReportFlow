@@ -52,12 +52,13 @@ class _Position:
 class DamagedBarcode:
     text: str
     position: _Position
+    candidate_values: tuple[str, ...] = ()
     format: ClassVar[str] = DAMAGED_BARCODE_FORMAT
 
 
 @dataclass(frozen=True)
 class _LineMatch:
-    text: str
+    candidate_values: tuple[str, ...]
     left: int
     right: int
     module: float
@@ -74,7 +75,7 @@ class _Stripe:
     def contains(self, other: _LineMatch) -> bool:
         overlap = min(self.line.right, other.right) - max(self.line.left, other.left)
         span = max(self.line.right - self.line.left, other.right - other.left)
-        return self.line.text == other.text and overlap >= 0.8 * span
+        return self.line.candidate_values == other.candidate_values and overlap >= 0.8 * span
 
     def is_barcode(self, image: np.ndarray) -> bool:
         height = self.bottom - self.top + _SCAN_STEP
@@ -85,10 +86,14 @@ class _Stripe:
     def _has_even_bar_heights(self, image: np.ndarray) -> bool:
         # A few scanlines through unrelated vertical rules can have valid widths.
         # Check how far their bar centers continue beyond the shared pattern.
+        padding = ceil(_SHORT_STRIPE_MODULES * self.line.module)
+        _, above, below = self._bar_extensions(image, padding)
+        return bool(np.ptp(above + below) <= max(3, 3 * self.line.module))
+
+    def _bar_extensions(self, image: np.ndarray, padding: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         row = image[self.top, self.line.left:self.line.right] < _DARK_THRESHOLD
         edges = np.flatnonzero(np.diff(row, prepend=False, append=False))
         centers = self.line.left + (edges[::2] + edges[1::2] - 1) // 2
-        padding = ceil(_SHORT_STRIPE_MODULES * self.line.module)
         drift = (self.last_left - self.line.left) / (self.bottom - self.top)
 
         above = np.arange(self.top - 1, max(-1, self.top - padding - 1), -1)
@@ -100,8 +105,87 @@ class _Stripe:
             dark = image[rows[:, None], columns] < _DARK_THRESHOLD
             return np.logical_and.accumulate(dark, axis=0).sum(axis=0)
 
-        extensions = extra_bar_lengths(above) + extra_bar_lengths(below)
-        return bool(np.ptp(extensions) <= max(3, 3 * self.line.module))
+        return centers, extra_bar_lengths(above), extra_bar_lengths(below)
+
+    def detection(self, image: np.ndarray, *, transposed: bool) -> DamagedBarcode:
+        values = self.line.candidate_values
+        top, bottom = self.top, self.bottom
+        if len(values) == 1:
+            text = values[0]
+        else:
+            centers, above, below = self._bar_extensions(image, ceil(16 * self.line.module))
+            text = self._text_from_caption(image, centers, self.top - above, self.bottom + below, transposed)
+            # Different passes can validate different scanline slices through
+            # one barcode. Project the typical physical ends of its bars so
+            # matching across passes does not depend on the sampled slice.
+            top -= int(np.median(above))
+            bottom += int(np.median(below))
+        return DamagedBarcode(text, _position(self.line, top, bottom, transposed), values)
+
+    def _text_from_caption(
+        self, image: np.ndarray, centers: np.ndarray, top_edges: np.ndarray, bottom_edges: np.ndarray,
+        transposed: bool,
+    ) -> str:
+        values = self.line.candidate_values
+        if len(values[0]) < 3:
+            return ""
+
+        module = self.line.module
+        sample_step = max(1, ceil(module / 6))
+        columns = np.arange(self.line.left, self.line.right, sample_step)
+        groups = np.array_split(np.arange(len(centers)), max(1, len(centers) // 5))
+        group_centers = [np.median(centers[group]) for group in groups]
+
+        def has_caption(ends: np.ndarray, direction: int) -> bool:
+            # Follow the local bar ends so a slightly skewed barcode still has
+            # a quiet gap between its bars and the printed label.
+            group_ends = [np.median(ends[group]) for group in groups]
+            edge = np.rint(np.interp(columns, group_centers, group_ends)).astype(np.intp)
+            offsets = direction * np.arange(sample_step, ceil(24 * module) + 1, sample_step)
+            rows = edge[None, :] + offsets[:, None]
+            inside = (0 <= rows) & (rows < image.shape[0])
+            rows = np.clip(rows, 0, image.shape[0] - 1)
+            dark = inside & (image[rows, columns] < _DARK_THRESHOLD)
+            return _has_printed_caption(dark, module / sample_step, len(values[0]))
+
+        label_above = has_caption(top_edges, -1)
+        label_below = has_caption(bottom_edges, 1)
+        if label_above == label_below:
+            return ""
+        # A visible human-readable caption is normally below the bars. For a
+        # top-to-bottom reading, the transpose puts that side above the bars.
+        reverse = label_above != transposed
+        return values[int(reverse)]
+
+
+def _has_printed_caption(dark: np.ndarray, module: float, character_count: int) -> bool:
+    width = dark.shape[1]
+    occupied = dark.sum(axis=1) >= max(2, ceil(0.008 * width))
+    row_edges = np.flatnonzero(np.diff(occupied, prepend=False, append=False))
+    found = False
+    for start, stop in zip(row_edges[::2], row_edges[1::2], strict=True):
+        height = stop - start
+        if not (max(1, module / 2) <= start <= 8 * module and 2.5 * module <= height <= 16 * module):
+            continue
+        if stop == len(occupied):
+            continue
+
+        # A caption is a short, centered line with a similar number of separated
+        # marks to the barcode's character count. Ignore the shapes of the marks.
+        ink = dark[start:stop].sum(axis=0) >= max(2, ceil(0.12 * height))
+        column_edges = np.flatnonzero(np.diff(ink, prepend=False, append=False))
+        glyph_widths = np.diff(column_edges)[::2]
+        glyph_count = np.count_nonzero(glyph_widths >= max(1, 0.75 * module))
+        if not max(3, 0.6 * character_count) <= glyph_count <= 1.45 * character_count:
+            continue
+        span = column_edges[-1] - column_edges[0]
+        center = (column_edges[-1] + column_edges[0]) / 2
+        if span < 0.18 * width or abs(center - width / 2) > 0.18 * width or glyph_widths.max() > 0.35 * span:
+            continue
+        if found:
+            return False
+        found = True
+    return found
 
 
 def _could_be_framed(patterns: list[int]) -> bool:
@@ -114,7 +198,7 @@ def _could_be_framed(patterns: list[int]) -> bool:
     return all(pattern in _CHARACTERS for pattern in payload)
 
 
-def _read_widths(widths: np.ndarray) -> tuple[str, float] | None:
+def _read_widths(widths: np.ndarray) -> tuple[tuple[str, ...], float] | None:
     runs = widths.tolist()
     symbols = [runs[start:start + 9] for start in range(0, len(runs), 10)]
     ordered = [sorted(symbol) for symbol in symbols]
@@ -147,11 +231,12 @@ def _read_widths(widths: np.ndarray) -> tuple[str, float] | None:
     # opposite body contains another star, it cannot be a framed Code 39.
     if _could_be_framed(forward) or _could_be_framed(backward):
         return None
-    # When both readings are valid, use the raster's left-to-right or top-to-bottom order.
-    for patterns in (forward, backward):
-        if all(pattern in _CHARACTERS for pattern in patterns):
-            return "".join(_CHARACTERS[pattern] for pattern in patterns), narrow
-    return None
+    values = tuple(dict.fromkeys(
+        "".join(_CHARACTERS[pattern] for pattern in patterns)
+        for patterns in (forward, backward)
+        if all(pattern in _CHARACTERS for pattern in patterns)
+    ))
+    return (values, narrow) if values else None
 
 
 def _read_line(line: bytes) -> tuple[_LineMatch, ...]:
@@ -172,12 +257,12 @@ def _read_line(line: bytes) -> tuple[_LineMatch, ...]:
             widths = np.diff(transitions[2 * first:2 * stop])
             decoded = _read_widths(widths)
             if decoded is not None:
-                value, module = decoded
+                values, module = decoded
                 left, right = int(starts[first]), int(ends[stop - 1])
                 quiet_left = left - (int(ends[first - 1]) if first else 0)
                 quiet_right = (int(starts[stop]) if stop < len(starts) else dark.size) - right
                 if min(quiet_left, quiet_right) >= _QUIET_MODULES * module:
-                    matches.append(_LineMatch(value, left, right, module))
+                    matches.append(_LineMatch(values, left, right, module))
         first = stop
     if matches or not separators.size or transitions.size % 10:
         return tuple(matches)
@@ -190,8 +275,8 @@ def _read_line(line: bytes) -> tuple[_LineMatch, ...]:
     decoded = _read_widths(np.diff(transitions))
     if decoded is None:
         return ()
-    value, module = decoded
-    return (_LineMatch(value, left, right, module),) if quiet >= _QUIET_MODULES * module else ()
+    values, module = decoded
+    return (_LineMatch(values, left, right, module),) if quiet >= _QUIET_MODULES * module else ()
 
 
 def _stripes(image: np.ndarray, check_cancelled: Callable[[], None] | None) -> Iterator[_Stripe]:
@@ -219,10 +304,9 @@ def _stripes(image: np.ndarray, check_cancelled: Callable[[], None] | None) -> I
     yield from (stripe for stripe in active if stripe.is_barcode(image))
 
 
-def _position(stripe: _Stripe, transposed: bool) -> _Position:
+def _position(line: _LineMatch, top: int, bottom: int, transposed: bool) -> _Position:
     corners = (
-        (stripe.line.left, stripe.top), (stripe.line.right, stripe.top),
-        (stripe.line.right, stripe.bottom), (stripe.line.left, stripe.bottom),
+        (line.left, top), (line.right, top), (line.right, bottom), (line.left, bottom),
     )
     if transposed:
         return _Position(*(_Point(y, x) for x, y in corners))
@@ -234,7 +318,7 @@ def read_damaged_code128(
 ) -> list[DamagedBarcode]:
     """Find repeated Code 39 scanlines with both framing marks absent."""
     return [
-        DamagedBarcode(stripe.line.text, _position(stripe, transposed))
+        stripe.detection(oriented, transposed=transposed)
         for transposed, oriented in ((False, image), (True, image.T))
         for stripe in _stripes(oriented, check_cancelled)
     ]

@@ -105,7 +105,7 @@ from app.ocr_text_search import (
     OCR_CONTEXT_DEFAULT, OCR_CONTEXT_MAX, OCR_PHRASE_LABEL, OCR_REGEX_LABEL,
     ocr_context_length, ocr_result_columns, validate_ocr_settings,
 )
-from app.pdf_analysis_levels import PDF_DEPTHS, pdf_barcode_result_columns, pdf_depth, pdf_result_columns
+from app.pdf_analysis_levels import PDF_DEPTHS, pdf_barcode_result_columns, pdf_depth, pdf_page_checks_error, pdf_result_columns
 from app.pdf_barcode_options import BARCODE_PAGE_LIMIT_DEFAULT_KB, BARCODE_PAGE_LIMIT_MAX_KB, BARCODE_TYPE_KEYS
 from app.pdf_external_tools import find_pdf_tool
 from app.pdf_page_dimensions import (
@@ -856,10 +856,13 @@ class PdfDepthLabels(QWidget):
     click positions agree without reducing or moving the original groove.
     """
 
-    def __init__(self, slider: PdfDepthSlider, parent=None, *, caption_prefix="pdfInspectionDepthLabel") -> None:
+    def __init__(
+        self, slider: PdfDepthSlider, parent=None, *, caption_prefix="pdfInspectionDepthLabel", wrap_captions=False,
+    ) -> None:
         super().__init__(parent)
         self._slider = slider
         self._caption_prefix = caption_prefix
+        self._wrap_captions = wrap_captions
         self._labels: list[QLabel] = []
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         slider.installEventFilter(self)
@@ -868,6 +871,7 @@ class PdfDepthLabels(QWidget):
         label = QLabel(title, self)
         label.setObjectName(f"{self._caption_prefix}{level}")
         label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        label.setWordWrap(self._wrap_captions)
         self._labels.append(label)
         self.updateGeometry()
         self._place_captions()
@@ -875,12 +879,22 @@ class PdfDepthLabels(QWidget):
 
     def sizeHint(self) -> QSize:  # noqa: N802 - Qt API
         labels = getattr(self, "_labels", ())
+        if self._wrap_captions:
+            height = max((label.fontMetrics().height() for label in labels), default=20)
+            width = max((label.fontMetrics().horizontalAdvance(label.text()) for label in labels), default=0)
+            return QSize((width + 8) * self._slider.stop_count(), height + 4)
         height = max((label.sizeHint().height() for label in labels), default=20)
         width = max((label.sizeHint().width() for label in labels), default=0)
         return QSize((width + 8) * self._slider.stop_count(), height + 4)
 
     def minimumSizeHint(self) -> QSize:  # noqa: N802 - Qt API
-        return self.sizeHint()
+        hint = self.sizeHint()
+        if self._wrap_captions:
+            width = max((
+                label.fontMetrics().horizontalAdvance(word) for label in self._labels for word in label.text().split()
+            ), default=0)
+            hint.setWidth((width + 8) * self._slider.stop_count())
+        return hint
 
     def showEvent(self, event) -> None:  # noqa: N802 - Qt API
         super().showEvent(event)
@@ -896,6 +910,10 @@ class PdfDepthLabels(QWidget):
         if not getattr(self, "_labels", None) or not _qt_object_is_valid(self._slider):
             return
         caption_width = max(1, self.width() // self._slider.stop_count())
+        if self._wrap_captions:
+            height = max(label.heightForWidth(caption_width) for label in self._labels) + 4
+            if self.minimumHeight() != height:
+                self.setFixedHeight(height)
         for level, label in enumerate(self._labels, start=self._slider.minimum()):
             # Map the *painted* tick, not a separately guessed percentage.
             # Подписи и ползунок - соседние виджеты, не предок и потомок.
@@ -1204,10 +1222,11 @@ class WrappedRadioChoice(QWidget):
 
     def __init__(
         self, items: list[tuple[str, str]], value: Any = None, first_row_count: int = 5, parent=None, *,
-        adaptive: bool = False, inline_widgets: dict[str, QWidget] | None = None,
+        adaptive: bool = False, inline_widgets: dict[str, QWidget] | None = None, leading_widget: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._adaptive = bool(adaptive)
+        self._fit_wrapped_height = adaptive and leading_widget is not None
         self._items = list(items)
         self._buttons: list[QRadioButton] = []
         self._group = QButtonGroup(self)
@@ -1221,6 +1240,8 @@ class WrappedRadioChoice(QWidget):
             root.setSpacing(6)
             first_row_count = max(1, min(int(first_row_count), len(self._items)))
             rows = (self._items[:first_row_count], self._items[first_row_count:])
+        if leading_widget is not None:
+            root.addWidget(leading_widget)
         for row_items in rows:
             if not row_items:
                 continue
@@ -1263,7 +1284,14 @@ class WrappedRadioChoice(QWidget):
         if self._adaptive and event.oldSize().width() != event.size().width():
             # Form rows use a fixed vertical policy. Refresh their preferred
             # height after wrapping so lower rows remain fully visible.
-            self.updateGeometry()
+            self.refresh_adaptive_geometry()
+
+    def refresh_adaptive_geometry(self) -> None:
+        if self._fit_wrapped_height:
+            height = self.heightForWidth(self.width())
+            if height != self.minimumHeight():
+                self.setMinimumHeight(height)
+        self.updateGeometry()
 
     def count(self) -> int:
         return len(self._items)
@@ -7072,7 +7100,7 @@ class SettingsPage(QWidget):
         current_depth = pdf_depth(self.original)
         slider = PdfDepthSlider(Qt.Orientation.Horizontal, depth_host)
         slider.setObjectName("pdfAnalysisDepthSlider")
-        slider.setRange(1, 5)
+        slider.setRange(PDF_DEPTHS[0][0], PDF_DEPTHS[-1][0])
         slider.setSingleStep(1)
         slider.setPageStep(1)
         slider.setTickPosition(QSlider.TickPosition.TicksBelow)
@@ -7080,7 +7108,7 @@ class SettingsPage(QWidget):
         slider.setValue(current_depth)
         slider.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.widgets["pdf_analysis_depth"] = slider
-        level_header = PdfDepthLabels(slider, depth_host)
+        level_header = PdfDepthLabels(slider, depth_host, wrap_captions=True)
         level_header.setObjectName("pdfInspectionDepthLabels")
         level_labels = [
             level_header.add_caption(title, level)
@@ -7096,7 +7124,8 @@ class SettingsPage(QWidget):
         depth_layout.addWidget(summary)
         depth_form.addRow(depth_host)
 
-        _, tools_form = self._form_group("Zusätzliche PDF-Prüfwerkzeuge")
+        tools_group, tools_form = self._form_group("Zusätzliche PDF-Prüfwerkzeuge")
+        tools_group.setObjectName("pdfInspectionToolsGroup")
         tools_form_host = QWidget(self)
         tools_layout = QVBoxLayout(tools_form_host)
         tools_layout.setContentsMargins(0, 0, 0, 0)
@@ -7153,14 +7182,15 @@ class SettingsPage(QWidget):
         tools_form.addRow(tools_form_host)
 
         def sync_pdf_depth(value: int) -> None:
-            _level, _title, details = PDF_DEPTHS[max(1, min(5, int(value))) - 1]
+            _level, _title, details = PDF_DEPTHS[value - slider.minimum()]
             summary.setText(f"Hinweis: {details}")
-            for level, label in enumerate(level_labels, start=1):
+            for (level, _title, _details), label in zip(PDF_DEPTHS, level_labels):
                 font = label.font()
                 font.setBold(level == value)
                 label.setFont(font)
             level_header.updateGeometry()
             level_header._place_captions()
+            tools_group.setVisible(value > 0)
             for name, minimum in (("qpdf", 2), ("poppler", 3)):
                 mode, picker, status = tool_rows[name]
                 mode.setEnabled(value >= minimum)
@@ -7170,20 +7200,97 @@ class SettingsPage(QWidget):
         slider.valueChanged.connect(sync_pdf_depth)
         sync_pdf_depth(slider.value())
 
-        _, overview_form = self._form_group("Seitenübersicht")
+        _, overview_form = self._form_group("Seitenübersicht und Prüfungen")
         overview = self._check("pdf_include_page_overview", "Ausgabe einer Seitenübersicht", full_width=True)
         blank_pages = self._check("pdf_check_blank_pages", "Prüfung auf leere Seiten", full_width=True)
-        overview_form.addRow(overview)
-        overview_form.addRow(blank_pages)
+        frame_check = self._check("pdf_check_black_frame", "Prüfung auf schwarze Seitenrahmen")
+        frame_checkbox_row = QWidget(self)
+        frame_checkbox_row.setMinimumHeight(FORM_CONTROL_HEIGHT)
+        frame_checkbox_layout = QHBoxLayout(frame_checkbox_row)
+        frame_checkbox_layout.setContentsMargins(0, 0, 0, 0)
+        frame_checkbox_layout.addWidget(frame_check, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        frame_range = QWidget(self)
+        frame_range.setObjectName("pdfFramePageRangeControls")
+        range_layout = QHBoxLayout(frame_range)
+        range_layout.setContentsMargins(0, 0, 0, 0)
+        range_layout.setSpacing(ROW_CONTROL_SPACING)
+        page_start = configure_spin_box(QSpinBox(frame_range))
+        page_end = configure_spin_box(QSpinBox(frame_range))
+        maximum = 2_000_000_000
+        for field, key in ((page_start, "pdf_frame_page_start"), (page_end, "pdf_frame_page_end")):
+            minimum = page_start.value() if field is page_end else 1
+            default = STEP_TEMPLATES["pdf_page_count"][key]
+            try:
+                saved = int(self.original.get(key, default))
+            except (TypeError, ValueError, OverflowError):
+                saved = default
+            field.setRange(minimum, maximum)
+            field.setValue(max(minimum, min(maximum, saved)))
+            self.widgets[key] = field
+        for title, field in (("Von", page_start), ("Bis", page_end)):
+            field.setFixedWidth(82)
+            label = QLabel(title, frame_range)
+            label.setBuddy(field)
+            range_layout.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
+            range_layout.addWidget(field, 0, Qt.AlignmentFlag.AlignVCenter)
+
+        saved_scope = str(self.original.get("pdf_frame_scan_scope", "range")).strip().lower()
+        frame_scope = WrappedRadioChoice(
+            [("Nur erste Seite", "first"), ("Alle Seiten", "all"), ("Bereich", "range")],
+            saved_scope if saved_scope in {"first", "all", "range"} else "range",
+            adaptive=True, inline_widgets={"range": frame_range}, leading_widget=frame_checkbox_row,
+        )
+        frame_scope.setObjectName("pdfFrameScanScope")
+        frame_scope.setAccessibleName("Seiten für die Rahmenprüfung")
+        self.widgets["pdf_frame_scan_scope"] = frame_scope
+
+        checks_row = QWidget(self)
+        checks_layout = QVBoxLayout(checks_row)
+        checks_layout.setContentsMargins(0, 0, 0, 0)
+        checks_layout.setSpacing(0)
+        checks_layout.addWidget(overview)
+        checks_layout.addSpacing(ROW_CONTROL_SPACING)
+        checks_layout.addWidget(blank_pages)
+        # Center the taller row on the same vertical step as the checkboxes above it.
+        frame_spacing = ROW_CONTROL_SPACING - (FORM_CONTROL_HEIGHT - blank_pages.sizeHint().height()) // 2
+        checks_layout.addSpacing(max(0, frame_spacing))
+        checks_layout.addWidget(frame_scope)
+        overview_form.addRow(checks_row)
+
         tolerance_row = self._pdf_format_tolerance_row("pdfAnalysisFormatToleranceRow")
         overview_form.addRow(tolerance_row)
+        checks_message = QLabel(self)
+        checks_message.setObjectName("pdfPageChecksMessage")
+        checks_message.setWordWrap(True)
+        overview_form.addRow(checks_message)
 
-        def sync_overview() -> None:
+        def sync_page_checks() -> None:
             tolerance_row.setVisible(overview.isChecked() or blank_pages.isChecked())
+            message = pdf_page_checks_error(self.value())
+            checks_message.setText(message)
+            checks_message.setVisible(bool(message))
+            self.configurationStateChanged.emit(not message)
 
-        overview.toggled.connect(sync_overview)
-        blank_pages.toggled.connect(sync_overview)
-        sync_overview()
+        def sync_frame_options() -> None:
+            enabled = frame_check.isChecked()
+            for button in frame_scope.findChildren(QRadioButton):
+                button.setEnabled(enabled)
+            frame_range.setEnabled(enabled)
+            frame_range.setVisible(frame_scope.currentData() == "range")
+            frame_range.parentWidget().layout().activate()
+            frame_scope.refresh_adaptive_geometry()
+            sync_page_checks()
+
+        slider.valueChanged.connect(sync_page_checks)
+        overview.toggled.connect(sync_page_checks)
+        blank_pages.toggled.connect(sync_page_checks)
+        frame_check.toggled.connect(sync_frame_options)
+        frame_scope.currentIndexChanged.connect(sync_frame_options)
+        page_start.valueChanged.connect(page_end.setMinimum)
+        page_start.valueChanged.connect(sync_page_checks)
+        page_end.valueChanged.connect(sync_page_checks)
+        sync_frame_options()
 
     def _build_ocr_text_search(self) -> None:
         def saved_option(read):
@@ -8912,7 +9019,9 @@ class SettingsPage(QWidget):
         return isinstance(editor, JoinKeyTableEditor) and editor.has_complete_key()
 
     def configuration_ready(self) -> bool:
-        """Return whether required inline table rows are complete."""
+        """Return whether required settings are complete."""
+        if self.step_type == "pdf_page_count":
+            return not pdf_page_checks_error(self.value())
         if self.step_type == "extract_text_parts":
             return self.widgets["extractions"].is_complete()
         if self.step_type == "data_audit":
@@ -10952,6 +11061,8 @@ class StepDialog(QWidget):
             message = "Mindestens eine Tabellenzeile ist noch unvollständig. Pflichtfelder in der aktuellen Zeile auswählen oder die Zeile löschen"
             if step_type == "extract_text_parts":
                 message = "\n".join(settings_page.widgets["extractions"].validation_errors())
+            elif step_type == "pdf_page_count":
+                message = pdf_page_checks_error(settings_page.value())
             QMessageBox.warning(
                 self,
                 VALIDATION_TITLE,

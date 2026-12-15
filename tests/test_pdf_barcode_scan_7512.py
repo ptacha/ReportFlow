@@ -17,7 +17,7 @@ QR_MIXED = "https://example.test/reportflow/mixed"
 QR_LARGE = "https://example.test/reportflow/above-limit"
 PAGE_HITS = {
     1: {("Code 128", "INTACT-128-A"), ("Code 39", "INTACT-39-A"), (DAMAGED, "AB-42X"), ("QR Code", QR_MIXED)},
-    2: {(DAMAGED, "Q"), (DAMAGED, "LONG-PART.92071")},
+    2: {(DAMAGED, ""), (DAMAGED, "LONG-PART.92071")},
     3: set(),
     4: {("QR Code", QR_LARGE)},
     5: set(),
@@ -73,6 +73,20 @@ def _linear_code(
     shape.commit()
 
 
+def _add_human_readable_caption(page: pymupdf.Page, value: str, x: float, y: float, *, module: float = 1.15) -> None:
+    barcode = zxingcpp.create_barcode(value, zxingcpp.BarcodeFormat.Code39)
+    image = np.asarray(zxingcpp.write_barcode_to_image(barcode))
+    row = image[image.shape[0] // 2] == 0
+    edges = np.flatnonzero(np.diff(np.r_[False, row, False]))[10:-10]
+    width = (edges[-1] - edges[0]) * module
+    font = pymupdf.Font("cour")
+    font_size = 10
+    for index, character in enumerate(value):
+        center = x + width * (index + 0.5) / len(value)
+        origin = center - font.text_length(character, fontsize=font_size) / 2
+        page.insert_text((origin, y), character, fontname="cour", fontsize=font_size)
+
+
 def _qr_code(page: pymupdf.Page, value: str, x: int, y: int) -> None:
     code = zxingcpp.create_barcode(value, zxingcpp.BarcodeFormat.QRCode)
     image = np.asarray(zxingcpp.write_barcode_to_image(code, scale=4))
@@ -86,8 +100,8 @@ def write_barcode_sample(destination: Path) -> None:
         code39 = zxingcpp.BarcodeFormat.Code39
         code128 = zxingcpp.BarcodeFormat.Code128
         page = _new_page(document, "Vier Barcodes auf einer Seite", "Erwartet: vier Treffer, davon ein beschädigter Code 128.")
-        page.insert_text((32, 136), "Code 128 (beschädigt)  |  AB-42X", fontsize=11)
         _linear_code(page, "AB-42X", code39, 38, 148, remove_start=True, remove_stop=True)
+        _add_human_readable_caption(page, "AB-42X", 38, 197)
         page.insert_text((32, 218), "Code 128 (intakt)  |  INTACT-128-A", fontsize=11)
         _linear_code(page, "INTACT-128-A", code128, 38, 230)
         page.insert_text((32, 300), "Code 39 (intakt)  |  INTACT-39-A", fontsize=11)
@@ -173,7 +187,7 @@ def run_barcode_sample(source: Path, work_directory: Path, *, csv_destination: P
     runner = ScenarioRunner(ScenarioRepository(paths), paths, scenario)
     try:
         result = runner.run()
-        if result["status"] != "success":
+        if result["status"] not in {"success", "warning"}:
             raise RuntimeError(result["error"] or result["status"])
         if csv_destination is not None:
             shutil.copyfile(result["result_files"][0], csv_destination)
@@ -211,7 +225,13 @@ class DamagedBarcodeScanTests(unittest.TestCase):
                 self.assertIn("300 KB", page[FEHLERMELDUNG].iloc[0])
             elif hits:
                 self.assertCountEqual(zip(page[BARCODE_TYP], page[BARCODE_WERT]), hits)
-                self.assertTrue((page[LESESTATUS] == "Erfolgreich").all())
+                self.assertTrue((page.loc[page[BARCODE_WERT] != "", LESESTATUS] == "Erfolgreich").all())
+                ambiguous = page.loc[page[BARCODE_WERT] == ""]
+                if page_number == 2:
+                    self.assertEqual(ambiguous[LESESTATUS].tolist(), ["Mehrdeutig"])
+                    self.assertIn("Q / W", ambiguous[FEHLERMELDUNG].iloc[0])
+                else:
+                    self.assertTrue(ambiguous.empty)
             else:
                 self.assertEqual(page[LESESTATUS].tolist(), ["Kein Barcode erkannt"])
 
@@ -227,7 +247,7 @@ class DamagedBarcodeScanTests(unittest.TestCase):
         self.assertNotIn(PDF_PAGE_BYTE_SIZE, unrestricted.columns)
         for page_number, hits in PAGE_HITS.items():
             page = unrestricted[(unrestricted[SEITE] == page_number) & (unrestricted[BARCODE_WERT] != "")]
-            self.assertCountEqual(zip(page[BARCODE_TYP], page[BARCODE_WERT]), hits)
+            self.assertCountEqual(zip(page[BARCODE_TYP], page[BARCODE_WERT]), [hit for hit in hits if hit[1]])
 
     def test_damaged_option_works_independently_and_rejects_one_sided_damage(self) -> None:
         from app.barcode_pdf import scan_pdf_barcodes
@@ -312,7 +332,10 @@ class DamagedBarcodeGeometryTests(unittest.TestCase):
         edges = 48 + np.cumsum([0, 4, 9, 5, 8, 5, 6, 5, 9, 4])
         for left, right in edges.reshape(-1, 2):
             image[12:50, left:right] = 0
-        self.assertEqual([code.text for code in read_damaged_code128(image)], ["/"])
+        codes = read_damaged_code128(image)
+        self.assertEqual(len(codes), 1)
+        self.assertEqual(codes[0].text, "")
+        self.assertCountEqual(codes[0].candidate_values, ["/", "+"])
 
         image[12:50, 20:26] = 0
         image[12:50, 125:130] = 0
@@ -332,7 +355,11 @@ class DamagedBarcodeGeometryTests(unittest.TestCase):
                 short = np.full((128, 160), 255, dtype=np.uint8)
                 for left, right in bars:
                     short[32:56, left:right] = 0
-                self.assertEqual([code.text for code in read_damaged_code128(short)], [value])
+                codes = read_damaged_code128(short)
+                self.assertEqual(len(codes), 1)
+                self.assertEqual(codes[0].text, "")
+                self.assertIn(value, codes[0].candidate_values)
+                self.assertEqual(len(codes[0].candidate_values), 2)
 
                 if value == "%":
                     rules = np.full_like(short, 255)

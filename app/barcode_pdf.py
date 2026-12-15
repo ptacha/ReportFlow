@@ -6,10 +6,10 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .barcode_damaged import DAMAGED_BARCODE_FORMAT, read_damaged_code128
+from .barcode_damaged import read_damaged_code128
 from .barcode_deskew import deskew_barcode_crop, iter_deskewed_barcode_crops
-from .barcode_matches import BarcodeMatches
-from .pdf_barcode_options import BARCODE_PAGE_BYTES_PER_KB, BARCODE_TYPE_KEYS, DAMAGED_BARCODE_LABEL, barcode_page_limit_kb
+from .barcode_matches import BarcodeMatches, DamagedBarcodeMatches
+from .pdf_barcode_options import BARCODE_PAGE_BYTES_PER_KB, BARCODE_TYPE_KEYS, barcode_page_limit_kb
 from .pdf_page_dimensions import pdf_page_format, pdf_page_size_cm
 from .pdf_source_images import pdf_source_image_values
 
@@ -261,13 +261,13 @@ def _scan_page(
         scan_plan.append((retry_request, retry_dpi))
 
     matches = BarcodeMatches(format_labels)
-    damaged = BarcodeMatches({DAMAGED_BARCODE_FORMAT: DAMAGED_BARCODE_LABEL}) if detect_damaged else None
+    damaged = DamagedBarcodeMatches() if detect_damaged else None
 
     def needs_standard_search() -> bool:
         return bool(formats) and (rescan_after_detection or not matches.results)
 
     def needs_damaged_search() -> bool:
-        return damaged is not None and (rescan_after_detection or not damaged.results)
+        return damaged is not None and (rescan_after_detection or not damaged)
 
     def needs_search() -> bool:
         return needs_standard_search() or needs_damaged_search()
@@ -308,7 +308,7 @@ def _scan_page(
             pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False, **clip)
             return pix, _pixmap_image(pix, np)
         except (RuntimeError, ValueError, MemoryError) as exc:
-            if warnings is None or not (matches.results or (damaged and damaged.results)):
+            if warnings is None or not (matches.results or damaged):
                 raise
             message = str(exc) or "Nicht genügend Arbeitsspeicher"
             warnings.append(f"{failure}: {message}")
@@ -329,10 +329,18 @@ def _scan_page(
                 f"Bildauflösung wegen der Bildgrenze von {BARCODE_MAX_RENDER_DIMENSION} Pixeln "
                 f"auf {dpi} DPI begrenzt (angefordert: {requested_dpi} DPI)"
             )
-        pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
         image = None
+        if needs_search():
+            pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+        else:
+            raster = retry_raster(dpi, "Barcode-Richtungsprüfung abgebrochen")
+            if raster is None:
+                break
+            pix, image = raster
+            del raster
         try:
-            image = _pixmap_image(pix, np)
+            if image is None:
+                image = _pixmap_image(pix, np)
             origin_x, origin_y = getattr(pix, "x", 0), getattr(pix, "y", 0)
             points_per_pixel = 72.0 / dpi
 
@@ -341,9 +349,13 @@ def _scan_page(
 
             if needs_standard_search():
                 matches.add(read_barcodes(image), page_point)
-            if needs_damaged_search():
+            if needs_damaged_search() or (damaged is not None and damaged.has_unresolved):
                 add_damaged(image, page_point)
             if not needs_search():
+                # The higher full-page resolution may resolve a nearby caption.
+                # Ambiguity alone does not require the zoom and deskew passes.
+                if step + 1 < len(scan_plan) and damaged is not None and damaged.has_unresolved:
+                    continue
                 break
             if step == len(scan_plan) - 1:
                 scan_standard_crops = needs_standard_search()
