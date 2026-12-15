@@ -23,6 +23,8 @@ BARCODE_MAX_RENDER_DIMENSION = 6000
 # sample bytes. Account for actual channels/stride before exposing pixels.
 BARCODE_MAX_RENDER_BYTES = BARCODE_MAX_RENDER_DIMENSION ** 2
 _BARCODE_DETAIL_DPI = 450
+_DAMAGED_BARCODE_DETAIL_DPI = 600
+_DAMAGED_BARCODE_CONTRAST_THRESHOLDS = (100, 110)
 _BARCODE_DETAIL_DIMENSION = 1800
 _BARCODE_MAX_DETAIL_CROPS = 4
 _BARCODE_ZOOM_OVERLAP_PIXELS = 1200
@@ -183,13 +185,13 @@ def _selected_formats(zxingcpp: Any, settings: dict[str, Any]) -> tuple[list[Any
 
 def _detail_pixmap(
     page: Any, bounds: tuple[int, int, int, int], page_point: Callable[[float, float], tuple[float, float]],
-    page_dpi: int, pymupdf: Any,
+    page_dpi: int, pymupdf: Any, *, max_dpi: int = _BARCODE_DETAIL_DPI,
 ) -> tuple[Any, int] | None:
     left, top, right, bottom = bounds
     clip = pymupdf.Rect(*page_point(left, top), *page_point(right, bottom)) & page.rect
     if clip.is_empty:
         return None
-    dpi = min(_BARCODE_DETAIL_DPI, math.floor(_BARCODE_DETAIL_DIMENSION * 72 / max(clip.width, clip.height)))
+    dpi = min(max_dpi, math.floor(_BARCODE_DETAIL_DIMENSION * 72 / max(clip.width, clip.height)))
     if dpi <= page_dpi:
         return None
     return page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False, clip=clip), dpi
@@ -314,6 +316,27 @@ def _scan_page(
             warnings.append(f"{failure}: {message}")
             return None
 
+    def read_crop_detail(
+        crop: Any, project: Callable[[float, float], tuple[float, float]], dpi: int,
+        *, standard: bool, scan_damaged: bool,
+    ) -> tuple[int, bool]:
+        if check_cancelled is not None:
+            check_cancelled()
+        max_dpi = _BARCODE_DETAIL_DPI if standard else _DAMAGED_BARCODE_DETAIL_DPI
+        detail = _detail_pixmap(page, crop.bounds, project, dpi, pymupdf, max_dpi=max_dpi)
+        if detail is None:
+            return dpi, False
+        pixmap, detail_dpi = detail
+        corrected = deskew_barcode_crop(_pixmap_image(pixmap, np), crop.angle)
+
+        def detail_page_point(x: float, y: float) -> tuple[float, float]:
+            source_x, source_y = corrected.original_point(x, y)
+            return (source_x + pixmap.x) * 72 / detail_dpi, (source_y + pixmap.y) * 72 / detail_dpi
+
+        if standard:
+            matches.add(read_corrected(corrected.image), detail_page_point)
+        return detail_dpi, scan_damaged and add_damaged(corrected.image, detail_page_point)
+
     def corrective_crops(image: Any):
         yield from iter_deskewed_barcode_crops(image)
         if needs_search():
@@ -372,25 +395,15 @@ def _scan_page(
                     damaged_needs_detail = scan_damaged_crops and not damage_detected
                     if detail_attempts >= _BARCODE_MAX_DETAIL_CROPS or not (standard_needs_detail or damaged_needs_detail):
                         continue
-                    detail = _detail_pixmap(page, crop.bounds, page_point, dpi, pymupdf)
-                    if detail is None:
-                        continue
-                    detail_attempts += 1
-                    detail_pix, detail_dpi = detail
-                    del detail
-                    try:
-                        corrected = deskew_barcode_crop(_pixmap_image(detail_pix, np), crop.angle)
-
-                        def detail_page_point(x: float, y: float) -> tuple[float, float]:
-                            source_x, source_y = corrected.original_point(x, y)
-                            return (source_x + detail_pix.x) * 72 / detail_dpi, (source_y + detail_pix.y) * 72 / detail_dpi
-
-                        if standard_needs_detail:
-                            matches.add(read_corrected(corrected.image), detail_page_point)
-                        if damaged_needs_detail:
-                            add_damaged(corrected.image, detail_page_point)
-                    finally:
-                        del detail_pix
+                    detail_dpi, damage_detected = read_crop_detail(
+                        crop, page_point, dpi, standard=standard_needs_detail, scan_damaged=damaged_needs_detail,
+                    )
+                    if standard_needs_detail and damaged_needs_detail and not damage_detected:
+                        detail_dpi, _ = read_crop_detail(
+                            crop, page_point, detail_dpi, standard=False, scan_damaged=True,
+                        )
+                    if detail_dpi > dpi:
+                        detail_attempts += 1
         finally:
             del image
             del pix
@@ -418,7 +431,9 @@ def _scan_page(
                 del image
                 del pix
 
-    if needs_standard_search():
+    scan_standard_contrast = needs_standard_search()
+    scan_damaged_contrast = needs_damaged_search()
+    if scan_standard_contrast or scan_damaged_contrast:
         raster = retry_raster(first_dpi, "Barcode-Suche mit Kontrastkorrektur abgebrochen")
         if raster is not None:
             pix, image = raster
@@ -427,14 +442,24 @@ def _scan_page(
             def contrast_page_point(x: float, y: float) -> tuple[float, float]:
                 return (x + pix.x) * points_per_pixel, (y + pix.y) * points_per_pixel
 
-            matches.add(read_with_contrast(image), contrast_page_point)
-            if rescan_after_detection or not matches.results:
-                for crop in iter_deskewed_barcode_crops(image, rescue=True):
-                    def contrast_crop_point(x: float, y: float) -> tuple[float, float]:
-                        return contrast_page_point(*crop.original_point(x, y))
+            if scan_standard_contrast:
+                matches.add(read_with_contrast(image), contrast_page_point)
+                if rescan_after_detection or not matches.results:
+                    for crop in iter_deskewed_barcode_crops(image, rescue=True):
+                        def contrast_crop_point(x: float, y: float) -> tuple[float, float]:
+                            return contrast_page_point(*crop.original_point(x, y))
 
-                    matches.add(read_with_contrast(crop.image), contrast_crop_point)
-                    if matches.results and not rescan_after_detection:
+                        matches.add(read_with_contrast(crop.image), contrast_crop_point)
+                        if matches.results and not rescan_after_detection:
+                            break
+
+            if scan_damaged_contrast and damaged is not None:
+                for threshold in _DAMAGED_BARCODE_CONTRAST_THRESHOLDS:
+                    candidates = read_damaged_code128(
+                        image, check_cancelled=check_cancelled, dark_threshold=threshold,
+                    )
+                    damaged.add(candidates, contrast_page_point)
+                    if candidates and not rescan_after_detection and not damaged.has_unresolved:
                         break
     return matches.results + (damaged.results if damaged is not None else [])
 

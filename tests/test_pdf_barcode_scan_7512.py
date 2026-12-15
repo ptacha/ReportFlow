@@ -40,6 +40,24 @@ def _new_page(document: pymupdf.Document, title: str, subtitle: str) -> pymupdf.
     return page
 
 
+def _linear_code_edges(
+    value: str,
+    barcode_format: zxingcpp.BarcodeFormat,
+    *,
+    remove_start: bool = False,
+    remove_stop: bool = False,
+) -> np.ndarray:
+    barcode = zxingcpp.create_barcode(value, barcode_format)
+    image = np.asarray(zxingcpp.write_barcode_to_image(barcode))
+    row = image[image.shape[0] // 2] == 0
+    edges = np.flatnonzero(np.diff(np.r_[False, row, False]))
+    # Each Code 39 symbol contains five dark bars. Remove the actual guard's
+    # five bars and the intervening gap, while leaving the data pattern exact.
+    first_edge = 10 if remove_start else 0
+    last_edge = len(edges) - (10 if remove_stop else 0)
+    return edges[first_edge:last_edge] - edges[first_edge]
+
+
 def _linear_code(
     page: pymupdf.Page,
     value: str,
@@ -52,15 +70,7 @@ def _linear_code(
     vertical: bool = False,
     module: float = 1.15,
 ) -> None:
-    barcode = zxingcpp.create_barcode(value, barcode_format)
-    image = np.asarray(zxingcpp.write_barcode_to_image(barcode))
-    row = image[image.shape[0] // 2] == 0
-    edges = np.flatnonzero(np.diff(np.r_[False, row, False]))
-    # Each Code 39 symbol contains five dark bars. Remove the actual guard's
-    # five bars and the intervening gap, while leaving the data pattern exact.
-    first_edge = 10 if remove_start else 0
-    last_edge = len(edges) - (10 if remove_stop else 0)
-    edges = edges[first_edge:last_edge] - edges[first_edge]
+    edges = _linear_code_edges(value, barcode_format, remove_start=remove_start, remove_stop=remove_stop)
     height = 36
     shape = page.new_shape()
     for left, right in edges.reshape(-1, 2):
@@ -71,6 +81,43 @@ def _linear_code(
         shape.draw_rect(rect)
     shape.finish(color=None, fill=(0, 0, 0))
     shape.commit()
+
+
+def _guardless_wide_runs(value: str) -> np.ndarray:
+    widths = np.diff(_linear_code_edges(value, zxingcpp.BarcodeFormat.Code39Std, remove_start=True, remove_stop=True))
+    return widths > np.median(widths)
+
+
+def _centered_raster_barcode_pdf(widths: np.ndarray, *, blurred_gray: bool = False) -> bytes:
+    colors = [65, 130] if blurred_gray else [0, 255]
+    row = np.repeat(np.resize(np.array(colors), len(widths)), widths)
+    if blurred_gray:
+        # Blur across transitions without filling the light gaps between bars.
+        padded = np.pad(row, (1, 1), constant_values=colors[1])
+        row = (padded[:-2] + 4 * padded[1:-1] + padded[2:]) // 6
+    width = max(700, ((row.size + 224) // 25) * 25)
+    height = 225
+    left = (width - row.size) // 2
+    image = np.full((height, width), colors[1], dtype=np.uint8)
+    image[75:150, left:left + row.size] = row
+    with pymupdf.open() as document:
+        page = document.new_page(width=width * 72 / 300, height=height * 72 / 300)
+        pixmap = pymupdf.Pixmap(pymupdf.csGRAY, width, height, image.tobytes(), False)
+        page.insert_image(page.rect, pixmap=pixmap)
+        return document.tobytes(deflate=True)
+
+
+def _centered_tiny_barcode_pdf(widths: np.ndarray) -> bytes:
+    edges = np.r_[0, np.cumsum(widths)]
+    with pymupdf.open() as document:
+        page = document.new_page(width=180, height=100)
+        x = (page.rect.width - edges[-1]) / 2
+        shape = page.new_shape()
+        for left, right in edges.reshape(-1, 2):
+            shape.draw_rect((x + left, 30, x + right, 70))
+        shape.finish(color=None, fill=(0, 0, 0))
+        shape.commit()
+        return document.tobytes()
 
 
 def _add_human_readable_caption(page: pymupdf.Page, value: str, x: float, y: float, *, module: float = 1.15) -> None:
@@ -312,6 +359,31 @@ class DamagedBarcodeScanTests(unittest.TestCase):
 
 
 class DamagedBarcodeGeometryTests(unittest.TestCase):
+    def test_pdf_scan_recovers_centered_guardless_barcodes(self) -> None:
+        from app.barcode_pdf import scan_pdf_barcodes
+
+        wide_runs = _guardless_wide_runs("KDN-12345678")
+        widened_bar = np.where(wide_runs, 24, 8)
+        widened_bar[42] = 16  # A single narrow black bar, still narrower than every wide run.
+        cases = (
+            ("4:1 wide-to-narrow ratio", _centered_raster_barcode_pdf(np.where(wide_runs, 12, 3)),
+             "BCJDEGHAMY5U / KDN-12345678"),
+            ("single widened bar", _centered_raster_barcode_pdf(widened_bar),
+             "BCJDEGHAMY5U / KDN-12345678"),
+            ("fine bars require a high-resolution render", _centered_tiny_barcode_pdf(np.where(wide_runs, 0.42, 0.15)),
+             "BCJDEGHAMY5U / KDN-12345678"),
+            ("blurred dark-on-gray code", _centered_raster_barcode_pdf(
+                np.where(_guardless_wide_runs("AB-42X"), 8, 3), blurred_gray=True,
+            ), "AB-42X / OHEM81"),
+        )
+        for description, pdf, candidates in cases:
+            with self.subTest(case=description):
+                result = scan_pdf_barcodes(pdf, {**ALL_TYPES, "scan_scope": "all"})
+                self.assertEqual(len(result.pages), 1)
+                self.assertEqual(result.pages[0].codes, [
+                    {"type": DAMAGED, "value": "", "orientation_candidates": candidates},
+                ])
+
     def test_text_strokes_with_ambiguous_widths_are_not_a_barcode(self) -> None:
         from app.barcode_damaged import read_damaged_code128
 

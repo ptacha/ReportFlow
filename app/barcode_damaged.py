@@ -77,21 +77,23 @@ class _Stripe:
         span = max(self.line.right - self.line.left, other.right - other.left)
         return self.line.candidate_values == other.candidate_values and overlap >= 0.8 * span
 
-    def is_barcode(self, image: np.ndarray) -> bool:
+    def is_barcode(self, image: np.ndarray, dark_threshold: int) -> bool:
         height = self.bottom - self.top + _SCAN_STEP
         if self.samples < _MIN_SAMPLES or height < 5 * self.line.module:
             return False
-        return height >= _SHORT_STRIPE_MODULES * self.line.module or self._has_even_bar_heights(image)
+        return height >= _SHORT_STRIPE_MODULES * self.line.module or self._has_even_bar_heights(image, dark_threshold)
 
-    def _has_even_bar_heights(self, image: np.ndarray) -> bool:
+    def _has_even_bar_heights(self, image: np.ndarray, dark_threshold: int) -> bool:
         # A few scanlines through unrelated vertical rules can have valid widths.
         # Check how far their bar centers continue beyond the shared pattern.
         padding = ceil(_SHORT_STRIPE_MODULES * self.line.module)
-        _, above, below = self._bar_extensions(image, padding)
+        _, above, below = self._bar_extensions(image, padding, dark_threshold)
         return bool(np.ptp(above + below) <= max(3, 3 * self.line.module))
 
-    def _bar_extensions(self, image: np.ndarray, padding: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        row = image[self.top, self.line.left:self.line.right] < _DARK_THRESHOLD
+    def _bar_extensions(
+        self, image: np.ndarray, padding: int, dark_threshold: int,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        row = image[self.top, self.line.left:self.line.right] < dark_threshold
         edges = np.flatnonzero(np.diff(row, prepend=False, append=False))
         centers = self.line.left + (edges[::2] + edges[1::2] - 1) // 2
         drift = (self.last_left - self.line.left) / (self.bottom - self.top)
@@ -102,18 +104,20 @@ class _Stripe:
         def extra_bar_lengths(rows: np.ndarray) -> np.ndarray:
             shifts = np.rint((rows - self.top) * drift).astype(np.intp)
             columns = np.clip(centers + shifts[:, None], 0, image.shape[1] - 1)
-            dark = image[rows[:, None], columns] < _DARK_THRESHOLD
+            dark = image[rows[:, None], columns] < dark_threshold
             return np.logical_and.accumulate(dark, axis=0).sum(axis=0)
 
         return centers, extra_bar_lengths(above), extra_bar_lengths(below)
 
-    def detection(self, image: np.ndarray, *, transposed: bool) -> DamagedBarcode:
+    def detection(
+        self, image: np.ndarray, *, transposed: bool, dark_threshold: int = _DARK_THRESHOLD,
+    ) -> DamagedBarcode:
         values = self.line.candidate_values
         top, bottom = self.top, self.bottom
         if len(values) == 1:
             text = values[0]
         else:
-            centers, above, below = self._bar_extensions(image, ceil(16 * self.line.module))
+            centers, above, below = self._bar_extensions(image, ceil(16 * self.line.module), dark_threshold)
             text = self._text_from_caption(image, centers, self.top - above, self.bottom + below, transposed)
             # Different passes can validate different scanline slices through
             # one barcode. Project the typical physical ends of its bars so
@@ -138,7 +142,8 @@ class _Stripe:
 
         def has_caption(ends: np.ndarray, direction: int) -> bool:
             # Follow the local bar ends so a slightly skewed barcode still has
-            # a quiet gap between its bars and the printed label.
+            # a quiet gap between its bars and the printed label. Read the label
+            # at the normal threshold even if the bars needed a darker cutoff.
             group_ends = [np.median(ends[group]) for group in groups]
             edge = np.rint(np.interp(columns, group_centers, group_ends)).astype(np.intp)
             offsets = direction * np.arange(sample_step, ceil(24 * module) + 1, sample_step)
@@ -210,15 +215,19 @@ def _read_widths(widths: np.ndarray) -> tuple[tuple[str, ...], float] | None:
 
     narrow = float(median([run for symbol in ordered for run in symbol[:6]]))
     wide = float(median([run for symbol in ordered for run in symbol[6:]]))
-    if not 1.65 * narrow <= wide <= 3.8 * narrow:
+    if not 1.65 * narrow <= wide <= 4.0 * narrow:
         return None
 
-    separator = (narrow + wide) / 2
+    nominal_separator = (narrow + wide) / 2
+    separator = nominal_separator
     # A threshold barely clearing a run also fits clusters of ordinary text strokes.
     margin = _WIDTH_MARGIN_MODULES * narrow
     if not widest_narrow + margin <= separator <= narrowest_wide - margin:
-        return None
-    if any(run > separator for run in runs[9::10]):
+        if narrowest_wide - widest_narrow < 2 * margin:
+            return None
+        separator = (widest_narrow + narrowest_wide) / 2
+    # Moving the threshold for symbol widths cannot relax the inter-symbol gaps.
+    if any(run > min(separator, nominal_separator) for run in runs[9::10]):
         return None
     if min(runs) < 0.45 * narrow or max(symbol[-1] for symbol in ordered) > 1.55 * wide:
         return None
@@ -279,7 +288,9 @@ def _read_line(line: bytes) -> tuple[_LineMatch, ...]:
     return (_LineMatch(values, left, right, module),) if quiet >= _QUIET_MODULES * module else ()
 
 
-def _stripes(image: np.ndarray, check_cancelled: Callable[[], None] | None) -> Iterator[_Stripe]:
+def _stripes(
+    image: np.ndarray, check_cancelled: Callable[[], None] | None, dark_threshold: int,
+) -> Iterator[_Stripe]:
     read_line = lru_cache(maxsize=64)(_read_line)
     active: list[_Stripe] = []
     for y in range(0, image.shape[0], _SCAN_STEP):
@@ -289,11 +300,11 @@ def _stripes(image: np.ndarray, check_cancelled: Callable[[], None] | None) -> I
         for stripe in active:
             if y - stripe.bottom <= 2 * _SCAN_STEP:
                 recent.append(stripe)
-            elif stripe.is_barcode(image):
+            elif stripe.is_barcode(image, dark_threshold):
                 yield stripe
         active = recent
 
-        for match in read_line((image[y] < _DARK_THRESHOLD).tobytes()):
+        for match in read_line((image[y] < dark_threshold).tobytes()):
             stripe = next((item for item in active if item.bottom != y and item.contains(match)), None)
             if stripe is None:
                 active.append(_Stripe(match, y, y, match.left))
@@ -301,7 +312,7 @@ def _stripes(image: np.ndarray, check_cancelled: Callable[[], None] | None) -> I
                 stripe.bottom = y
                 stripe.last_left = match.left
                 stripe.samples += 1
-    yield from (stripe for stripe in active if stripe.is_barcode(image))
+    yield from (stripe for stripe in active if stripe.is_barcode(image, dark_threshold))
 
 
 def _position(line: _LineMatch, top: int, bottom: int, transposed: bool) -> _Position:
@@ -314,11 +325,11 @@ def _position(line: _LineMatch, top: int, bottom: int, transposed: bool) -> _Pos
 
 
 def read_damaged_code128(
-    image: np.ndarray, *, check_cancelled: Callable[[], None] | None = None,
+    image: np.ndarray, *, check_cancelled: Callable[[], None] | None = None, dark_threshold: int = _DARK_THRESHOLD,
 ) -> list[DamagedBarcode]:
-    """Find repeated Code 39 scanlines with both framing marks absent."""
+    """Find repeated Code 39 scanlines with both framing marks absent in an unmodified grayscale raster."""
     return [
-        stripe.detection(oriented, transposed=transposed)
+        stripe.detection(oriented, transposed=transposed, dark_threshold=dark_threshold)
         for transposed, oriented in ((False, image), (True, image.T))
-        for stripe in _stripes(oriented, check_cancelled)
+        for stripe in _stripes(oriented, check_cancelled, dark_threshold)
     ]
