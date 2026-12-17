@@ -1,4 +1,4 @@
-"""Read-only detection of dark frames at all four visible PDF page corners."""
+"""Read-only inspection of dark frames, corners and strips along PDF page edges."""
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
@@ -11,6 +11,8 @@ from .core.execution import ScenarioCancelled
 if TYPE_CHECKING:
     import numpy as np
     import pymupdf
+
+    from .pdf_edge_strips import PdfEdgeStrip
 
 
 _PIXELS_PER_MM = 12
@@ -117,9 +119,13 @@ def _page_has_black_frame(page: pymupdf.Page, check_cancelled: Callable[[], None
 
 def read_pdf_frame_check(
     local_pdf: Path, settings: Mapping[str, Any], check_cancelled: Callable[[], None],
+    *, details: list[tuple[int, PdfEdgeStrip]] | None = None,
 ) -> tuple[int, int, int, list[str]]:
-    """Return total pages, matching pages, checked pages, and diagnostics."""
+    """Return page counts and errors, with edge measurements when requested."""
     import pymupdf
+
+    if details is not None:
+        from .pdf_edge_strips import detect_page_edge_strips
 
     check_cancelled()
     with pymupdf.open(local_pdf) as document:
@@ -137,7 +143,13 @@ def read_pdf_frame_check(
         for index in pages:
             check_cancelled()
             try:
-                found = _page_has_black_frame(document.load_page(index), check_cancelled)
+                page = document.load_page(index)
+                if details is None:
+                    found = _page_has_black_frame(page, check_cancelled)
+                else:
+                    strips = detect_page_edge_strips(page, check_cancelled)
+                    found = any(strip.kind in {"closed_frame", "interrupted_frame"} for strip in strips)
+                    details.extend((index + 1, strip) for strip in strips)
             except ScenarioCancelled:
                 raise
             except (OSError, RuntimeError, ValueError, MemoryError) as exc:

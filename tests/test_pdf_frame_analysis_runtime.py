@@ -24,6 +24,79 @@ from app.zip_pdf_source import virtual_zip_path
 FRAME_COLUMN = service_column_name("Seiten mit schwarzem Rahmen")
 
 
+@pytest.mark.parametrize(("right_length", "kind"), [(234, "strip"), (240, "interrupted_frame")])
+def test_perpendicular_bands_do_not_inflate_coverage_at_erased_ends(right_length, kind):
+    from app.pdf_edge_strips import detect_page_edge_strips
+
+    mm = 72 / 25.4
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=210 * mm, height=297 * mm)
+        for box in ((4, 4, 206, 5.8), (4, 291, 206, 293), (4, 4, 5.8, 293), (204, 8, 206, 8 + right_length)):
+            page.draw_rect(pymupdf.Rect(*(coordinate * mm for coordinate in box)), color=None, fill=(0, 0, 0))
+        strips = detect_page_edge_strips(page, lambda: None)
+
+    right = max((strip for strip in strips if strip.side == "right"), key=lambda strip: strip.length_mm)
+    assert right.kind == kind
+    assert right.length_mm == pytest.approx(right_length, abs=0.15)
+    assert right.coverage_percent == pytest.approx(right_length / 297 * 100, abs=0.1)
+
+
+def test_measures_the_full_width_of_a_strip_starting_inside_the_edge_zone():
+    from app.pdf_edge_strips import detect_page_edge_strips
+
+    mm = 72 / 25.4
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=210 * mm, height=297 * mm)
+        for box in ((32, 19.5, 178, 21.3), (32, 23, 178, 24.8)):
+            page.draw_rect(pymupdf.Rect(*(coordinate * mm for coordinate in box)), color=None, fill=(0, 0, 0))
+        strips = detect_page_edge_strips(page, lambda: None)
+
+    strip, = strips
+    assert strip.side == "top"
+    assert strip.width_mm == pytest.approx(1.8, abs=0.15)
+    assert strip.edge_offset_mm == pytest.approx(19.5, abs=0.15)
+    assert strip.length_mm == pytest.approx(146, abs=0.15)
+
+
+@pytest.mark.parametrize("length", [142, 206])
+def test_a_step_in_strip_thickness_does_not_create_a_separate_strip(length):
+    from app.pdf_edge_strips import detect_page_edge_strips
+
+    mm = 72 / 25.4
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=210 * mm, height=297 * mm)
+        midpoint = 2 + length / 2
+        for box in ((2, 4, midpoint, 6), (midpoint, 4, 2 + length, 5), (40, 8, 120, 9.5)):
+            page.draw_rect(pymupdf.Rect(*(coordinate * mm for coordinate in box)), color=None, fill=(0, 0, 0))
+        strips = detect_page_edge_strips(page, lambda: None)
+
+    continuous, separate = [strip for strip in strips if strip.side == "top"]
+    assert continuous.start_mm == pytest.approx(2, abs=0.15)
+    assert continuous.length_mm == pytest.approx(length, abs=0.15)
+    assert separate.edge_offset_mm == pytest.approx(8, abs=0.15)
+    assert separate.length_mm == pytest.approx(80, abs=0.15)
+
+
+def test_closed_frame_is_found_beside_a_separate_long_strip():
+    from app.pdf_edge_strips import detect_page_edge_strips
+
+    mm = 72 / 25.4
+    with pymupdf.open() as pdf:
+        page = pdf.new_page(width=210 * mm, height=297 * mm)
+        for box in (
+            (12, 2, 192, 3.8), (6, 6, 204, 7.8), (6, 289.2, 204, 291),
+            (6, 6, 7.8, 291), (202.2, 6, 204, 291),
+        ):
+            page.draw_rect(pymupdf.Rect(*(coordinate * mm for coordinate in box)), color=None, fill=(0, 0, 0))
+        strips = detect_page_edge_strips(page, lambda: None)
+
+    assert len(strips) == 5
+    assert {strip.side for strip in strips if strip.kind == "closed_frame"} == {"top", "right", "bottom", "left"}
+    independent, = [strip for strip in strips if strip.kind == "strip"]
+    assert independent.side == "top"
+    assert independent.edge_offset_mm == pytest.approx(2, abs=0.15)
+
+
 @pytest.fixture
 def sample_pdf(tmp_path: Path) -> Path:
     directory = tmp_path / "pdfs"
@@ -215,3 +288,123 @@ def test_cancellation_during_frame_render_is_not_reported_as_a_page_error(sample
 
     with pytest.raises(ScenarioCancelled, match="Rahmenprüfung abgebrochen"):
         read_result(runner, step)
+
+
+def test_edge_shapes_and_measured_dimensions_reach_the_excel_report(tmp_path, runner):
+    from app.document_outputs import document_outputs
+    from app.excel_compat import import_openpyxl
+    from app.pdf_analysis_levels import (
+        PDF_FRAME_COVERAGE_PERCENT, PDF_FRAME_DETAIL_COLUMNS, PDF_FRAME_DETAIL_TYPES,
+        PDF_FRAME_EDGE_OFFSET_MM, PDF_FRAME_FINDING, PDF_FRAME_LENGTH_MM, PDF_FRAME_POSITION,
+        PDF_FRAME_START_MM, PDF_FRAME_WIDTH_MM,
+    )
+    from app.system_columns import SEITE
+
+    mm = 72 / 25.4
+    source = tmp_path / "frames.pdf"
+    output = tmp_path / "measurements.xlsx"
+
+    def draw(page, bounds, *, gray=0):
+        page.draw_rect(pymupdf.Rect(*(point * mm for point in bounds)), color=None, fill=(gray,))
+
+    with pymupdf.open() as pdf:
+        for interrupted in (False, True):
+            page = pdf.new_page(width=210 * mm, height=297 * mm)
+            for bounds in (
+                (2, 3, 205, 4.8), (203, 3, 205, 293),
+                (2, 291, 205, 293), (2, 3, 3.8, 293),
+            ):
+                draw(page, bounds)
+            if interrupted:
+                # Erase parts of the bands both at their junctions and away from them.
+                for bounds in (
+                    (0, 0, 8, 8), (202, 0, 210, 8),
+                    (0, 288, 8, 297), (202, 288, 210, 297),
+                    (80, 2, 97, 6), (126, 290, 142, 294),
+                    (1, 100, 5, 120), (202, 160, 206, 177),
+                ):
+                    draw(page, bounds, gray=1)
+
+        page = pdf.new_page(width=210 * mm, height=297 * mm)
+        draw(page, (200.7, 11, 202.5, 279))
+        draw(page, (199, 140, 204, 150), gray=1)
+
+        page = pdf.new_page(width=210 * mm, height=297 * mm)
+        draw(page, (2, 3, 16, 5))
+        draw(page, (2, 3, 3.8, 17))
+        draw(page, (105, 290, 141, 292))
+        draw(page, (80, 1, 81, 2))
+
+        page = pdf.new_page(width=210 * mm, height=297 * mm)
+        draw(page, (2, 3, 167, 4.8))
+        draw(page, (203, 6, 205, 293))
+        draw(page, (2, 291, 205, 293))
+        draw(page, (2, 3, 3.8, 293))
+        pdf.save(source)
+
+    original = source.read_bytes()
+    analysis = analysis_step(source, pdf_analysis_depth=0, pdf_check_black_frame=True, pdf_frame_scan_scope="all")
+    detail_output = "pdf_result__Rahmendetails"
+    assert (detail_output, list(PDF_FRAME_DETAIL_COLUMNS), "Rahmendetails") in document_outputs(analysis)
+    runner.chunk_size = 2
+    runner.scenario["steps"] = [analysis, {
+        "id": "export", "type": "excel_export", "name": "Excel", "output": "exported",
+        "inputs": {"source": "pdf_result", "sheet_2": detail_output},
+        "settings": {
+            "output_file_name": str(output), "overwrite": True, "include_run_info": False,
+            "sheets": [
+                {"input": "source", "sheet_name": "PDFs", "selected_columns": [FRAME_COLUMN]},
+                {"input": "sheet_2", "sheet_name": "Rahmendetails", "selected_columns": list(PDF_FRAME_DETAIL_COLUMNS)},
+            ],
+        },
+    }]
+    result = runner.run()
+    assert result["status"] == "success", result
+    assert result["steps"][0]["additional_outputs"] == [detail_output]
+    saved_types = runner.values[detail_output].logical_types
+    assert {column: saved_types[column] for column in PDF_FRAME_DETAIL_TYPES} == PDF_FRAME_DETAIL_TYPES
+    assert source.read_bytes() == original
+
+    workbook = import_openpyxl().load_workbook(output, read_only=True, data_only=True)
+    try:
+        assert workbook.sheetnames == ["PDFs", "Rahmendetails"]
+        assert list(workbook["PDFs"].values) == [(FRAME_COLUMN,), ("2 von 5",)]
+        header, *values = workbook["Rahmendetails"].values
+        assert header == tuple(PDF_FRAME_DETAIL_COLUMNS)
+        rows = [dict(zip(header, row, strict=True)) for row in values]
+    finally:
+        workbook.close()
+
+    indexed = {(row[SEITE], row[PDF_FRAME_POSITION]): row for row in rows}
+    assert len(indexed) == len(rows) == 16
+    for row in rows:
+        assert row[DATEINAME] == source.name
+        assert Path(row[VOLLSTAENDIGER_PFAD]) == source
+        for column in PDF_FRAME_DETAIL_TYPES.keys() - {SEITE}:
+            assert isinstance(row[column], (float, int))
+            assert row[column] == round(row[column], 1)
+
+    positions = ("oben", "rechts", "unten", "links")
+    assert all(indexed[1, side][PDF_FRAME_FINDING] == "Geschlossener Rahmen" for side in positions)
+    assert all(indexed[2, side][PDF_FRAME_FINDING] == "Rahmen mit Unterbrechungen" for side in positions)
+    assert all(80 <= indexed[2, side][PDF_FRAME_COVERAGE_PERCENT] < 95 for side in positions)
+
+    top = indexed[1, "oben"]
+    assert top[PDF_FRAME_WIDTH_MM] == pytest.approx(1.8, abs=0.15)
+    assert top[PDF_FRAME_LENGTH_MM] == pytest.approx(203, abs=0.2)
+    assert top[PDF_FRAME_START_MM] == pytest.approx(2, abs=0.15)
+    assert top[PDF_FRAME_EDGE_OFFSET_MM] == pytest.approx(3, abs=0.15)
+    assert indexed[1, "rechts"][PDF_FRAME_EDGE_OFFSET_MM] == pytest.approx(5, abs=0.15)
+
+    strip = indexed[3, "rechts"]
+    assert strip[PDF_FRAME_FINDING] == "Einzelner Randstreifen"
+    assert strip[PDF_FRAME_WIDTH_MM] == pytest.approx(1.8, abs=0.15)
+    assert strip[PDF_FRAME_LENGTH_MM] == pytest.approx(258, abs=0.25)
+    assert strip[PDF_FRAME_COVERAGE_PERCENT] == pytest.approx(86.9, abs=0.15)
+    assert strip[PDF_FRAME_EDGE_OFFSET_MM] == pytest.approx(7.5, abs=0.15)
+    assert strip[PDF_FRAME_START_MM] == pytest.approx(11, abs=0.15)
+    for position in ("oben links, waagerecht", "oben links, senkrecht"):
+        assert indexed[4, position][PDF_FRAME_FINDING] == "Schwarzer Winkel"
+    assert indexed[4, "unten"][PDF_FRAME_FINDING] == "Einzelner Randstreifen"
+    assert all(indexed[5, side][PDF_FRAME_FINDING] == "Einzelner Randstreifen" for side in positions)
+    assert indexed[5, "oben"][PDF_FRAME_COVERAGE_PERCENT] == pytest.approx(78.6, abs=0.15)

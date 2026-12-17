@@ -1140,11 +1140,17 @@ class _RadioFlowLayout(QLayout):
     def __init__(self, parent: QWidget) -> None:
         super().__init__(parent)
         self._items = []
+        self._footer = None
         self.setContentsMargins(0, 0, 0, 0)
         self.setSpacing(16)
 
     def addItem(self, item) -> None:
         self._items.append(item)
+        self.invalidate()
+
+    def add_footer(self, widget: QWidget) -> None:
+        self.addWidget(widget)
+        self._footer = self._items[-1]
         self.invalidate()
 
     def count(self) -> int:
@@ -1154,7 +1160,12 @@ class _RadioFlowLayout(QLayout):
         return self._items[index] if 0 <= index < len(self._items) else None
 
     def takeAt(self, index: int):
-        return self._items.pop(index) if 0 <= index < len(self._items) else None
+        if not 0 <= index < len(self._items):
+            return None
+        item = self._items.pop(index)
+        if item is self._footer:
+            self._footer = None
+        return item
 
     def expandingDirections(self):
         return Qt.Orientation.Horizontal
@@ -1177,13 +1188,11 @@ class _RadioFlowLayout(QLayout):
         return size + QSize(margins.left() + margins.right(), margins.top() + margins.bottom())
 
     def sizeHint(self) -> QSize:
-        sizes = [item.sizeHint() for item in self._items]
+        sizes = [item.sizeHint() for item in self._items if item is not self._footer]
         margins = self.contentsMargins()
-        return QSize(
-            sum(size.width() for size in sizes) + max(0, len(sizes) - 1) * self.spacing()
-            + margins.left() + margins.right(),
-            max((size.height() for size in sizes), default=0) + margins.top() + margins.bottom(),
-        )
+        width = sum(size.width() for size in sizes) + max(0, len(sizes) - 1) * self.spacing()
+        width += margins.left() + margins.right()
+        return QSize(width, self.heightForWidth(width))
 
     def _arrange(self, rect: QRect, *, apply: bool) -> int:
         margins = self.contentsMargins()
@@ -1194,6 +1203,8 @@ class _RadioFlowLayout(QLayout):
         row = []
         rows = []
         for item in self._items:
+            if item is self._footer:
+                continue
             size = item.sizeHint()
             if row and x + size.width() > right:
                 rows.append((row_height, row))
@@ -1212,7 +1223,15 @@ class _RadioFlowLayout(QLayout):
                 for item, size, x in widgets:
                     item.setGeometry(QRect(QPoint(x, y + (height - size.height()) // 2), size))
             y += height + 6
-        if rows:
+        if self._footer is not None:
+            footer_width = max(0, right - left)
+            height = self._footer.heightForWidth(footer_width)
+            if height < 0:
+                height = self._footer.sizeHint().height()
+            if apply:
+                self._footer.setGeometry(QRect(left, y, footer_width, height))
+            y += height
+        elif rows:
             y -= 6
         return y + margins.bottom() - rect.y()
 
@@ -1223,6 +1242,7 @@ class WrappedRadioChoice(QWidget):
     def __init__(
         self, items: list[tuple[str, str]], value: Any = None, first_row_count: int = 5, parent=None, *,
         adaptive: bool = False, inline_widgets: dict[str, QWidget] | None = None, leading_widget: QWidget | None = None,
+        footer: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
         self._adaptive = bool(adaptive)
@@ -1270,6 +1290,11 @@ class WrappedRadioChoice(QWidget):
             if not adaptive:
                 row.addStretch(1)
                 root.addLayout(row)
+        if footer is not None:
+            if adaptive:
+                root.add_footer(footer)
+            else:
+                root.addWidget(footer)
         self._group.idClicked.connect(self.currentIndexChanged.emit)
         self.setCurrentIndex(max(0, self.findData(value)))
 
@@ -7203,7 +7228,7 @@ class SettingsPage(QWidget):
         _, overview_form = self._form_group("Seitenübersicht und Prüfungen")
         overview = self._check("pdf_include_page_overview", "Ausgabe einer Seitenübersicht", full_width=True)
         blank_pages = self._check("pdf_check_blank_pages", "Prüfung auf leere Seiten", full_width=True)
-        frame_check = self._check("pdf_check_black_frame", "Prüfung auf schwarze Seitenrahmen")
+        frame_check = self._check("pdf_check_black_frame", "Prüfung auf schwarze Rahmen, Winkel und Randstreifen")
         frame_checkbox_row = QWidget(self)
         frame_checkbox_row.setMinimumHeight(FORM_CONTROL_HEIGHT)
         frame_checkbox_layout = QHBoxLayout(frame_checkbox_row)
@@ -7235,14 +7260,29 @@ class SettingsPage(QWidget):
             range_layout.addWidget(label, 0, Qt.AlignmentFlag.AlignVCenter)
             range_layout.addWidget(field, 0, Qt.AlignmentFlag.AlignVCenter)
 
+        frame_rules = QLabel(
+            "Geprüft werden äußere 20 mm der Seite: "
+            "<b>Rahmen</b> - vier dunkle Streifen mit je mindestens 80 % sichtbarer Abdeckung der gesamten Seitenkante, "
+            "<b>Winkel</b> - zwei dunkle Streifen mit Verbindung in einer Ecke, "
+            "<b>Randstreifen</b> - ein einzelner dunkler Streifen entlang einer Seitenkante",
+            self,
+        )
+        frame_rules.setObjectName("pdfFrameCheckRules")
+        frame_rules.setTextFormat(Qt.TextFormat.RichText)
+        frame_rules.setWordWrap(True)
+        frame_style = frame_check.style()
+        label_indent = frame_style.pixelMetric(QStyle.PixelMetric.PM_IndicatorWidth, None, frame_check)
+        label_indent += frame_style.pixelMetric(QStyle.PixelMetric.PM_CheckBoxLabelSpacing, None, frame_check)
+        frame_rules.setContentsMargins(label_indent, 0, 0, 0)
+
         saved_scope = str(self.original.get("pdf_frame_scan_scope", "range")).strip().lower()
         frame_scope = WrappedRadioChoice(
             [("Nur erste Seite", "first"), ("Alle Seiten", "all"), ("Bereich", "range")],
             saved_scope if saved_scope in {"first", "all", "range"} else "range",
-            adaptive=True, inline_widgets={"range": frame_range}, leading_widget=frame_checkbox_row,
+            adaptive=True, inline_widgets={"range": frame_range}, leading_widget=frame_checkbox_row, footer=frame_rules,
         )
         frame_scope.setObjectName("pdfFrameScanScope")
-        frame_scope.setAccessibleName("Seiten für die Rahmenprüfung")
+        frame_scope.setAccessibleName("Seiten für die Randprüfung")
         self.widgets["pdf_frame_scan_scope"] = frame_scope
 
         checks_row = QWidget(self)

@@ -4,14 +4,17 @@ from ..system_columns import service_column_name
 
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..core.diagnostics import log_ignored_exception
 from ..core.execution import StepOutcome, ScenarioCancelled
 from ..pdf_analysis_levels import (
-    PDF_ATTACHMENT_COLUMNS, PDF_EXTENDED_INTEGER_TYPES, PDF_FRAME_PAGE_SUMMARY, PDF_IMAGE_CM_SIZE, PDF_IMAGE_DPI,
+    PDF_ATTACHMENT_COLUMNS, PDF_EXTENDED_INTEGER_TYPES, PDF_FRAME_COVERAGE_PERCENT, PDF_FRAME_DETAIL_COLUMNS,
+    PDF_FRAME_DETAIL_TYPES, PDF_FRAME_EDGE_OFFSET_MM, PDF_FRAME_FINDING, PDF_FRAME_LENGTH_MM, PDF_FRAME_PAGE_SUMMARY,
+    PDF_FRAME_POSITION, PDF_FRAME_START_MM, PDF_FRAME_WIDTH_MM, PDF_IMAGE_CM_SIZE, PDF_IMAGE_DPI,
     PDF_IMAGE_PIXEL_SIZE, PDF_PAGE_BYTE_SIZE, PDF_PAGE_CM_SIZE, PDF_PAGE_FORMAT,
-    pdf_attachment_output, pdf_barcode_result_columns, pdf_depth, pdf_page_checks_error, pdf_result_columns,
+    pdf_attachment_output, pdf_barcode_result_columns, pdf_depth, pdf_frame_detail_output, pdf_page_checks_error,
+    pdf_result_columns,
 )
 from ..pdf_barcode_options import BARCODE_TYPE_KEYS, barcode_page_limit_kb
 from ..pdf_embedded_inspection import analyse_attachments
@@ -44,6 +47,9 @@ from ..system_columns import (
     normalize_system_boolean_columns,
 )
 from .pdf_barcode_results import barcode_result_row
+
+if TYPE_CHECKING:
+    from ..pdf_edge_strips import PdfEdgeStrip
 
 
 def _pdf_processes_worthwhile(paths: list[PdfSource | Path], *, minimum_files: int, minimum_bytes: int) -> bool:
@@ -183,6 +189,38 @@ def _pdf_analysis_worker(path_value: str | tuple[str | PdfSource, dict[str, Any]
         return _pdf_analysis_read(path_value)
 
 
+_PDF_FRAME_FINDINGS = {
+    "closed_frame": "Geschlossener Rahmen",
+    "interrupted_frame": "Rahmen mit Unterbrechungen",
+    "corner": "Schwarzer Winkel",
+    "strip": "Einzelner Randstreifen",
+}
+_PDF_FRAME_POSITIONS = {
+    "top": "oben", "right": "rechts", "bottom": "unten", "left": "links",
+    "top_left": "oben links", "top_right": "oben rechts",
+    "bottom_left": "unten links", "bottom_right": "unten rechts",
+}
+
+
+def _pdf_frame_detail_rows(path: PdfSource, findings: list[tuple[int, PdfEdgeStrip]]) -> list[dict[str, Any]]:
+    rows = []
+    for number, strip in findings:
+        position = _PDF_FRAME_POSITIONS[strip.position or strip.side]
+        if strip.position:
+            axis = "waagerecht" if strip.side in {"top", "bottom"} else "senkrecht"
+            position = f"{position}, {axis}"
+        rows.append({
+            DATEINAME: path.name, VOLLSTAENDIGER_PFAD: path.path, SEITE: number,
+            PDF_FRAME_FINDING: _PDF_FRAME_FINDINGS[strip.kind], PDF_FRAME_POSITION: position,
+            PDF_FRAME_WIDTH_MM: round(strip.width_mm, 1),
+            PDF_FRAME_LENGTH_MM: round(strip.length_mm, 1),
+            PDF_FRAME_COVERAGE_PERCENT: round(strip.coverage_percent, 1),
+            PDF_FRAME_EDGE_OFFSET_MM: round(strip.edge_offset_mm, 1),
+            PDF_FRAME_START_MM: round(strip.start_mm, 1),
+        })
+    return rows
+
+
 def _pdf_analysis_read(path_value: str | tuple[str | PdfSource, dict[str, Any]]) -> tuple:
     settings = path_value[1] if isinstance(path_value, tuple) else {}
     path_string = path_value[0] if isinstance(path_value, tuple) else path_value
@@ -194,6 +232,7 @@ def _pdf_analysis_read(path_value: str | tuple[str | PdfSource, dict[str, Any]])
     path = path_string if isinstance(path_string, PdfSource) else pdf_source(path_string)
     attachments: list[dict[str, Any]] = []
     page_rows: list[dict[str, Any]] = []
+    frame_rows: list[dict[str, Any]] = []
     extensions: dict[str, Any] = {}
     encrypted = False
     page_count: int | str = ""
@@ -271,7 +310,11 @@ def _pdf_analysis_read(path_value: str | tuple[str | PdfSource, dict[str, Any]])
                             error_parts.append(f"Anlagenanalyse: {str(exc)[:250]}")
             if include_frame:
                 try:
-                    total_pages, matches, checked, frame_errors = read_pdf_frame_check(local_pdf, settings, check)
+                    findings: list[tuple[int, PdfEdgeStrip]] = []
+                    total_pages, matches, checked, frame_errors = read_pdf_frame_check(
+                        local_pdf, settings, check, details=findings,
+                    )
+                    frame_rows = _pdf_frame_detail_rows(path, findings)
                     if page_count == "":
                         page_count = total_pages
                     elif total_pages != page_count:
@@ -353,6 +396,8 @@ def _pdf_analysis_read(path_value: str | tuple[str | PdfSource, dict[str, Any]])
                 "Prüfung nicht durchgeführt" if resolved.get("pdfsig") else "Nicht verfügbar"
             )
         row.update(extensions)
+    if include_frame:
+        return row, ok, warning, attachments, page_rows, frame_rows
     if include_pages:
         return row, ok, warning, attachments, page_rows
     if depth > 1:
@@ -527,15 +572,20 @@ class PdfTaskRuntimeMixin:
         attachment_table = self._store().new_name(attachment_output) if attachment_output else ""
         page_output = pdf_page_inventory_output(step)
         page_table = self._store().new_name(page_output) if page_output else ""
+        frame_output = pdf_frame_detail_output(step)
+        frame_table = self._store().new_name(frame_output) if frame_output else ""
         page_columns = pdf_page_inventory_columns(settings)
         page_preview_remaining = self._preview_limit()
+        frame_preview_remaining = self._preview_limit()
         if page_table and page_preview_remaining is not None:
             work_settings["_page_inventory_preview_limit"] = page_preview_remaining
-        with pdf_output_guard(self._store(), table_name, attachment_table, page_table):
+        with pdf_output_guard(self._store(), table_name, attachment_table, page_table, frame_table):
             attachments_created = False
             attachment_batch: list[dict[str, Any]] = []
             pages_created = False
             page_batch: list[dict[str, Any]] = []
+            frames_created = False
+            frame_batch: list[dict[str, Any]] = []
             successful = 0
             total = len(paths)
             processed = 0
@@ -549,6 +599,16 @@ class PdfTaskRuntimeMixin:
                                                logical_types=PDF_PAGE_INVENTORY_TYPES)
                     pages_created = True
                 page_batch.clear()
+
+            def write_frame_details() -> None:
+                nonlocal frames_created
+                for start in range(0, len(frame_batch), self.chunk_size):
+                    self._check_cancelled()
+                    data = pd.DataFrame(frame_batch[start:start + self.chunk_size], columns=PDF_FRAME_DETAIL_COLUMNS)
+                    self._store().append_frame(frame_table, data, create=not frames_created,
+                                               logical_types=PDF_FRAME_DETAIL_TYPES)
+                    frames_created = True
+                frame_batch.clear()
 
             use_processes = (
                 self.parallel_workers > 1 and not self.preview_mode
@@ -568,6 +628,7 @@ class PdfTaskRuntimeMixin:
                     row, ok, warning = item[:3]
                     attachment_rows = item[3] if len(item) > 3 else []
                     page_rows = item[4] if len(item) > 4 else []
+                    frame_rows = item[5] if len(item) > 5 else []
                     if warning:
                         self._warn(warning)
                     if ok:
@@ -589,6 +650,13 @@ class PdfTaskRuntimeMixin:
                         page_batch.extend(page_rows)
                         if len(page_batch) >= self.chunk_size:
                             write_pages()
+                    if frame_table and frame_rows:
+                        if frame_preview_remaining is not None:
+                            frame_rows = frame_rows[:frame_preview_remaining]
+                            frame_preview_remaining -= len(frame_rows)
+                        frame_batch.extend(frame_rows)
+                        if len(frame_batch) >= self.chunk_size:
+                            write_frame_details()
                     if len(batch) >= self.chunk_size:
                         frame = _typed_pdf_frame(batch, columns, kinds)
                         self._store().append_frame(table_name, frame, create=not created, logical_types=kinds)
@@ -628,5 +696,13 @@ class PdfTaskRuntimeMixin:
                 page_ref = self._store().ref(page_table)
                 self._log(f"PDF-Seitenübersicht: {page_ref.row_count} Seiten in separater Ergebnistabelle")
                 extras[page_output] = page_ref
+            if frame_table:
+                write_frame_details()
+                if not frames_created:
+                    self._store().append_frame(frame_table, pd.DataFrame(columns=PDF_FRAME_DETAIL_COLUMNS),
+                                               create=True, logical_types=PDF_FRAME_DETAIL_TYPES)
+                frame_ref = self._store().ref(frame_table)
+                self._log(f"PDF-Rahmendetails: {frame_ref.row_count} Einträge in separater Ergebnistabelle")
+                extras[frame_output] = frame_ref
             self._check_cancelled()
             return StepOutcome(ref, extras=extras) if extras else ref

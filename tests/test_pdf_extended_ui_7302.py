@@ -224,7 +224,7 @@ def test_page_checks_and_range_align_and_wrap_in_the_native_editor():
     pytest.importorskip("PySide6")
     from PySide6.QtCore import Qt
     from PySide6.QtTest import QTest
-    from PySide6.QtWidgets import QApplication, QRadioButton, QStyleFactory, QWidget
+    from PySide6.QtWidgets import QApplication, QLabel, QRadioButton, QStyleFactory, QWidget
     from app.ui.dialogs import SettingsPage
 
     app = QApplication.instance() or QApplication([])
@@ -239,6 +239,7 @@ def test_page_checks_and_range_align_and_wrap_in_the_native_editor():
     try:
         scope = page.widgets["pdf_frame_scan_scope"]
         range_fields = page.findChild(QWidget, "pdfFramePageRangeControls")
+        frame_rules = page.findChild(QLabel, "pdfFrameCheckRules")
         checkboxes = [page.widgets[key] for key in (
             "pdf_include_page_overview", "pdf_check_blank_pages", "pdf_check_black_frame",
         )]
@@ -247,10 +248,21 @@ def test_page_checks_and_range_align_and_wrap_in_the_native_editor():
         def center_y(widget):
             return widget.mapTo(page, widget.rect().center()).y()
 
+        def verify_rules_below_controls():
+            controls = [checkboxes[-1], *scope.findChildren(QRadioButton), *fields]
+            assert frame_rules.mapTo(page, frame_rules.rect().topLeft()).y() > max(
+                control.mapTo(page, control.rect().bottomLeft()).y() for control in controls
+            )
+            assert scope.rect().contains(frame_rules.geometry())
+
         wide_width = max(1020, scope.layout().sizeHint().width() + 80)
         page.resize(wide_width, 840)
         page.show()
         QTest.qWait(20)
+        assert frame_rules.isVisible()
+        assert "80 %" in frame_rules.text()
+        assert not checkboxes[-1].toolTip()
+        verify_rules_below_controls()
         first, second, third = map(center_y, checkboxes)
         assert abs((second - first) - (third - second)) <= 1
         if vista_style is not None and checkboxes[0].height() == 20:
@@ -262,9 +274,12 @@ def test_page_checks_and_range_align_and_wrap_in_the_native_editor():
         page.resize(710, 840)
         QTest.qWait(20)
         assert page.width() < wide_width
+        verify_rules_below_controls()
         assert range_fields.mapTo(scope, range_fields.rect().bottomRight()).y() < scope.height()
         assert center_y(fields[0]) == center_y(fields[1])
-        assert (abs(center_y(fields[0]) - center_y(checkboxes[-1])) > 1) == (scope.height() > 36)
+        assert (abs(center_y(fields[0]) - center_y(checkboxes[-1])) > 1) == (
+            scope.width() < scope.layout().sizeHint().width()
+        )
         page.resize(wide_width, 840)
         QTest.qWait(20)
         assert abs(center_y(fields[0]) - center_y(checkboxes[-1])) <= 1
